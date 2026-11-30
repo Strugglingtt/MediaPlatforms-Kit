@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"MediaPlatforms-Kit/scraper"
+	"github.com/Strugglingtt/MediaPlatforms-Kit/scraper"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 )
