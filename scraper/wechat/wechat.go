@@ -1,7 +1,7 @@
 // Package wechat provides the WeChat Channels creator scraper.
 package wechat
 
-import "MediaPlatforms-Kit/scraper"
+import "github.com/Strugglingtt/MediaPlatforms-Kit/scraper"
 
 type client struct{ config scraper.Config }
 

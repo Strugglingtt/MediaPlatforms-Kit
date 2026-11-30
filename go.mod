@@ -1,4 +1,4 @@
-module MediaPlatforms-Kit
+module github.com/Strugglingtt/MediaPlatforms-Kit
 
 go 1.21
 

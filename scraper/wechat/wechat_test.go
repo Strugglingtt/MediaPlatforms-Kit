@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"MediaPlatforms-Kit/scraper"
+	"github.com/Strugglingtt/MediaPlatforms-Kit/scraper"
 )
 
 func TestConfigAndInvalidCookie(t *testing.T) {

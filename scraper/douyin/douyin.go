@@ -1,7 +1,7 @@
 // Package douyin provides the Douyin creator scraper.
 package douyin
 
-import "MediaPlatforms-Kit/scraper"
+import "github.com/Strugglingtt/MediaPlatforms-Kit/scraper"
 
 type client struct{ config scraper.Config }
 

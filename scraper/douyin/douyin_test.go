@@ -1,10 +1,11 @@
 package douyin
 
 import (
-	"MediaPlatforms-Kit/scraper"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Strugglingtt/MediaPlatforms-Kit/scraper"
 )
 
 func TestConfigAndInvalidCookie(t *testing.T) {
