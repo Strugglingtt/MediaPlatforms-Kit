@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,9 +49,13 @@ func TestDouyinVerificationEntry(t *testing.T) {
 		name, html string
 		pending    bool
 	}{
-		{"choice", `<h2>身份验证</h2><div>手机刷脸验证</div><div>接收短信验证码</div><div>发送短信验证</div>`, true},
+		{"choice password", `<h2>身份验证</h2><div><span>手机刷脸验证</span></div><div><span>接收短信验证码</span></div><div>验证登录密码</div>`, true},
+		{"choice send", `<h2>身份验证</h2><div>手机刷脸验证</div><div>接收短信验证码</div><div>发送短信验证</div>`, true},
+		{"choice send", `<h2>身份验证</h2><div>接收短信验证码</div><div>发送短信验证</div>`, true},
+		{"hidden choice", `<h2>身份验证</h2><div>手机刷脸验证</div><div style="display:none">接收短信验证码</div><div>验证登录密码</div>`, true},
 		{"sms", `<h2>身份验证</h2><p>验证码已发送至 138****1234</p><input placeholder="短信验证码" maxlength="6"><button>确认验证</button>`, true},
 		{"verification qr", `<h2>身份验证</h2><p>手机刷脸验证</p><img alt="验证二维码" src="data:image/png;base64,iVBORw0KGgo=">`, true},
+		{"verification qr refresh control", `<h2>身份验证</h2><p>手机刷脸验证</p><button>刷新二维码</button><img alt="验证二维码" src="data:image/png;base64,iVBORw0KGgo=">`, true},
 		{"login qr", `<h2>扫码登录</h2><img alt="登录二维码" src="data:image/png;base64,iVBORw0KGgo=">`, false},
 	}
 	for _, tc := range cases {
@@ -62,6 +67,11 @@ func TestDouyinVerificationEntry(t *testing.T) {
 				t.Fatalf("verification pending = %v, want %v", got, tc.pending)
 			}
 			if tc.pending {
+				if strings.Contains(tc.name, "verification qr") {
+					if got := douyinClickQRRefresh(page); got != strings.Contains(tc.name, "refresh control") {
+						t.Fatalf("verification QR refresh clicked = %v", got)
+					}
+				}
 				start := time.Now()
 				if waitDouyinMenu(page, 2) != nil || time.Since(start) >= time.Second {
 					t.Fatal("menu wait did not leave verification page promptly")

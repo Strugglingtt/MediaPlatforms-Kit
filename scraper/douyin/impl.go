@@ -185,7 +185,7 @@ const qrTopmostJS = `() => {
 
 const verificationQRContextJS = `() => {
   const t = (document.body && document.body.innerText || '').replace(/\s+/g, '');
-  return /身份验证|安全验证|手机刷脸验证|接收短信验证|发送短信验证/.test(t);
+  return /身份验证|安全验证|手机刷脸验证|接收短信验证码|发送短信验证/.test(t);
 }`
 
 const creatorContentJS = `() => {
@@ -354,11 +354,36 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 		}
 		select {
 		case <-session.QRRefreshRequests():
-			if session.Stage() != scraper.LoginStageWaiting {
-				session.CompleteQRRefresh(errf("当前不在等待扫码阶段"))
+			var refreshErr error
+			if verificationQR {
+				if verification == nil || verification.Method != "qr" || verification.Step != "scan" || session.Stage() != scraper.LoginStageVerification {
+					refreshErr = errf("二次验证二维码页面已切换")
+				} else if !douyinClickQRRefresh(page) {
+					refreshErr = errf("二次验证二维码页面没有可点击的刷新控件")
+				} else {
+					deadline := time.Now().Add(5 * time.Second)
+					captured := false
+					for time.Now().Before(deadline) {
+						if !onVerificationQRPage(page) {
+							refreshErr = errf("二次验证二维码页面已切换")
+							break
+						}
+						if captureVerificationQR(page, session) {
+							captured = true
+							break
+						}
+						time.Sleep(100 * time.Millisecond)
+					}
+					if refreshErr == nil && !captured {
+						refreshErr = errf("刷新后二次验证二维码截图失败")
+					}
+				}
+			} else if session.Stage() != scraper.LoginStageWaiting {
+				refreshErr = errf("当前不在等待扫码阶段")
 			} else {
-				session.CompleteQRRefresh(refreshDouyinQR(page, session))
+				refreshErr = refreshDouyinQR(page, session)
 			}
+			session.CompleteQRRefresh(refreshErr)
 		default:
 		}
 		round++
