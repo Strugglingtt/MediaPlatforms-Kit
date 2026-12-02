@@ -46,6 +46,7 @@ type Account struct {
 }
 type Video struct {
 	VideoID     string `json:"video_id"`
+	VideoURL    string `json:"video_url,omitempty"`
 	Title       string `json:"title"`
 	PublishTime string `json:"publish_time"`
 	Views       *int64 `json:"views"`

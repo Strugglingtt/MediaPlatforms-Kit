@@ -15,6 +15,7 @@ import (
 	"github.com/Strugglingtt/MediaPlatforms-Kit/scraper"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/input"
 	"github.com/go-rod/rod/lib/proto"
 )
 
@@ -65,13 +66,42 @@ const wechatStealthJS = `
 	Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
 `
 
+const wechatRootsJS = `const roots = [document];
+for (let i = 0; i < roots.length && i < 20; i++) {
+  roots[i].querySelectorAll('*').forEach((el) => {
+    if (el.shadowRoot && roots.length < 20) roots.push(el.shadowRoot);
+  });
+}`
+
+const wechatRowsJS = wechatRootsJS + `
+  const dateRe = /\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}/;
+  const rows = roots.flatMap((root) => [...root.querySelectorAll('div.post-feed-item')]);
+  if (!rows.length) {
+    const seen = new Set();
+    roots.forEach((root) => {
+      root.querySelectorAll('*').forEach((el) => {
+        if (el.children.length || !dateRe.test((el.textContent || '').trim())) return;
+        let row = el.parentElement;
+        let candidate = null;
+        for (let depth = 0; row && depth < 7; depth++, row = row.parentElement) {
+          if (row.querySelector('img, canvas, [style*="background-image"]')) {
+            candidate ||= row;
+            if (row.querySelector('video')) { candidate = row; break; }
+          }
+        }
+        if (candidate && !seen.has(candidate)) { seen.add(candidate); rows.push(candidate); }
+      });
+    });
+  }`
+
 const itemsJS = `() => {
   const out = [];
-  document.querySelectorAll('div.post-feed-item').forEach((it) => {
+  ` + wechatRowsJS + `
+  rows.forEach((it, rowIndex) => {
     const t = it.querySelector('.post-title, .post-desc, .post-description, [class*="post-title"], [class*="post-desc"]');
     const tm = it.querySelector('.time-label');
     const lines = (it.innerText || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
-    const timeIndex = lines.findIndex(s => /^\d{4}年\d{1,2}月\d{1,2}日/.test(s));
+    const timeIndex = lines.findIndex(s => dateRe.test(s));
     const fallbackTitle = lines.slice(0, timeIndex < 0 ? 0 : timeIndex).find(s =>
       s.length > 1 && s.length < 200 && !/^(?:\d{1,2}:\d{2}|\d+(?:\.\d+)?[万亿]?|编辑|修改描述和封面|置顶|分享|删除|可见权限|已发表)$/.test(s));
     const d = {};
@@ -94,19 +124,80 @@ const itemsJS = `() => {
       const c = row.querySelector('.count');
       d[key] = c ? String(c.textContent).trim() : '0';
     });
-    const idNode = it.matches('[data-video-id], [data-post-id]') ? it : it.querySelector('[data-video-id], [data-post-id]');
-    const post = it.__vue__ && it.__vue__.$props && it.__vue__.$props.post;
+    const metricText = timeIndex < 0 ? '' : lines.slice(timeIndex + 1).join(' ');
+    const nums = metricText.match(/\d+(?:\.\d+)?[万亿]?/g) || [];
+    ['views', 'likes', 'comments', 'shares', 'favorites'].forEach((key, index) => {
+      if (!(key in d)) d[key] = nums[index] || '0';
+    });
+    const idSelector = '[data-video-id], [data-post-id], [data-export-id], [data-feed-id]';
+    let idNode = it.matches(idSelector) ? it : it.querySelector(idSelector);
+    if (!idNode) {
+      let parent = it.parentElement;
+      for (let depth = 0; parent && depth < 4; depth++, parent = parent.parentElement) {
+        if (parent.matches(idSelector)) { idNode = parent; break; }
+      }
+    }
+    const vueNode = [it, ...it.querySelectorAll('*')].find((el) => el.__vue__?.$props?.post || el.__vueParentComponent?.props?.post);
+    const post = vueNode?.__vue__?.$props?.post || vueNode?.__vueParentComponent?.props?.post;
+    const id = post?.exportId || post?.feedId || post?.videoId || post?.id ||
+      (idNode && (idNode.getAttribute('data-video-id') || idNode.getAttribute('data-post-id') ||
+      idNode.getAttribute('data-export-id') || idNode.getAttribute('data-feed-id'))) || '';
+    const container = idNode && idNode.contains(it) ? idNode : it;
+    const linkNodes = [...container.querySelectorAll('a[href]')];
+    const mediaRoots = [container];
+    for (let i = 0; i < mediaRoots.length && i < 20; i++) {
+      mediaRoots[i].querySelectorAll('*').forEach((el) => {
+        if (el.shadowRoot && mediaRoots.length < 20) mediaRoots.push(el.shadowRoot);
+      });
+    }
+    const mediaURLs = mediaRoots.flatMap((root) => [...root.querySelectorAll('video')].flatMap((video) =>
+      [video.currentSrc, video.src, video.getAttribute('src'),
+       ...[...video.querySelectorAll('source')].map((source) => source.src || source.getAttribute('src'))]));
+    const videoURL = mediaURLs.filter(Boolean).map((raw) => {
+      try { return new URL(raw, location.href).href; } catch (_) { return ''; }
+    }).find((url) => /^https?:\/\//i.test(url)) || '';
     out.push({
-      video_id: post && typeof post.exportId === 'string' && /^export\/[A-Za-z0-9_-]+$/.test(post.exportId)
-        ? post.exportId.slice('export/'.length) : (idNode ? (idNode.getAttribute('data-video-id') || idNode.getAttribute('data-post-id') || '') : ''),
-      links: [...it.querySelectorAll('a[href]')].map(a => a.href),
+      row_index: rowIndex,
+      video_id: typeof id === 'string' ? id.replace(/^export\//, '') : String(id),
+      links: linkNodes.map(a => a.href),
+      video_url: videoURL,
       title: (t ? String(t.textContent).trim() : '') || fallbackTitle || '',
-      publish_time: tm ? String(tm.textContent).trim() : '',
+      publish_time: tm ? String(tm.textContent).trim() : (timeIndex >= 0 ? lines[timeIndex].match(dateRe)?.[0] || '' : ''),
       stats: d,
     });
   });
   return out;
 }`
+
+const wechatListProbeJS = `() => {
+  ` + wechatRootsJS + `
+  const text = roots.map((root, i) => i ? root.textContent || '' : document.body?.innerText || '').join('\n');
+  return {
+    cards: roots.reduce((n, root) => n + root.querySelectorAll('div.post-feed-item').length, 0),
+    images: roots.reduce((n, root) => n + root.querySelectorAll('img, canvas').length, 0),
+    dates: (text.match(/\d{4}年\d{1,2}月\d{1,2}日/g) || []).length,
+    shadow_roots: roots.length - 1,
+    iframes: document.querySelectorAll('iframe').length,
+    list_text: /全部视频|发表视频|暂无视频|暂无作品|视频\s*[（(]\s*\d+/.test(text),
+    text: text.slice(0, 180),
+  };
+}`
+
+type wechatListProbe struct {
+	Cards       int    `json:"cards"`
+	Images      int    `json:"images"`
+	Dates       int    `json:"dates"`
+	ShadowRoots int    `json:"shadow_roots"`
+	Iframes     int    `json:"iframes"`
+	ListText    bool   `json:"list_text"`
+	Text        string `json:"text"`
+}
+
+func probeWechatList(page *rod.Page) (wechatListProbe, bool) {
+	var probe wechatListProbe
+	ok := wechatEvalJSON(page, 3*time.Second, wechatListProbeJS, &probe)
+	return probe, ok
+}
 
 const wechatQRSrcJS = `() => {
   const img = document.querySelector('img.web_qrcode_img, img.js_qrcode_img');
@@ -114,16 +205,22 @@ const wechatQRSrcJS = `() => {
 }`
 
 const wechatScrollJS = `() => {
-  const cands = [document.scrollingElement, document.body];
-  document.querySelectorAll('*').forEach((e) => {
-    if (e.scrollHeight > e.clientHeight + 50) cands.push(e);
-  });
-  cands.forEach((e) => { try { e.scrollTop = e.scrollHeight; } catch (_) {} });
-  try { window.scrollTo(0, document.body.scrollHeight); } catch (_) {}
+  const feed = document.querySelector('div.post-feed-item');
+  let scroller = feed && feed.parentElement;
+  while (scroller && scroller !== document.body && scroller !== document.documentElement) {
+    if (scroller.scrollHeight > scroller.clientHeight + 50) break;
+    scroller = scroller.parentElement;
+  }
+  scroller = scroller && scroller.scrollHeight > scroller.clientHeight + 50
+    ? scroller : (document.scrollingElement || document.documentElement);
+  try { scroller.scrollTop = scroller.scrollHeight; } catch (_) {}
+  try { window.scrollTo(0, scroller.scrollHeight); } catch (_) {}
 }`
 
 type wechatRawItem struct {
+	RowIndex    int
 	VideoID     string
+	VideoURL    string
 	Title       string
 	PublishTime string
 	Views       string
@@ -174,13 +271,15 @@ func parseWechatTextItems(text string) []wechatRawItem {
 func extractWechatItems(scope *rod.Page) []wechatRawItem {
 	items := []wechatRawItem{}
 	var raw []struct {
+		RowIndex    int               `json:"row_index"`
 		VideoID     string            `json:"video_id"`
+		VideoURL    string            `json:"video_url"`
 		Links       []string          `json:"links"`
 		Title       string            `json:"title"`
 		PublishTime string            `json:"publish_time"`
 		Stats       map[string]string `json:"stats"`
 	}
-	if !evalJSON(scope, itemsJS, &raw) {
+	if !wechatEvalJSON(scope, 5*time.Second, itemsJS, &raw) {
 		raw = nil
 	}
 	for _, r := range raw {
@@ -208,15 +307,154 @@ func extractWechatItems(scope *rod.Page) []wechatRawItem {
 			}
 		}
 		items = append(items, wechatRawItem{
-			VideoID: id, Title: title, PublishTime: ptime, Views: get("views"), Likes: get("likes"),
+			RowIndex: r.RowIndex, VideoID: id, VideoURL: wechatMediaURL(r.VideoURL), Title: title, PublishTime: ptime, Views: get("views"), Likes: get("likes"),
 			Comments: get("comments"), Shares: get("shares"), Favorites: get("favorites"),
 		})
 	}
-	textItems := parseWechatTextItems(frameText(scope))
-	if len(items) >= len(textItems) {
+	textItems := parseWechatTextItems(wechatPageText(scope))
+	if len(items) > 0 || len(textItems) == 0 {
 		return items
 	}
 	return textItems
+}
+
+func wechatMediaURL(raw string) string {
+	u, err := urlParse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	return u.String()
+}
+
+const wechatOpenPreviewJS = `(index, expectedID) => {
+  ` + wechatRowsJS + `
+  const row = rows[index];
+  if (!row) return false;
+  const idSelector = '[data-video-id], [data-post-id], [data-export-id], [data-feed-id]';
+  const idNode = row.matches(idSelector) ? row : row.querySelector(idSelector);
+  const actualID = idNode && (idNode.getAttribute('data-video-id') || idNode.getAttribute('data-post-id') ||
+    idNode.getAttribute('data-export-id') || idNode.getAttribute('data-feed-id'));
+  if (actualID && actualID.replace(/^export\//, '') !== expectedID) return false;
+  const target = row.querySelector('img, video, [class*="cover"], [style*="background-image"]') || row;
+  target.scrollIntoView({block: 'center'});
+  target.click();
+  return true;
+}`
+
+const wechatPreviewMediaJS = `() => {
+  const visible = (el) => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+  const readRoot = (root) => {
+    for (const video of root.querySelectorAll('video#fullScreenVideo, .media-full-screen-wrap video')) {
+      if (!visible(video)) continue;
+      const sources = [video.currentSrc, video.src, video.getAttribute('src'),
+        ...[...video.querySelectorAll('source')].map((source) => source.src || source.getAttribute('src'))];
+      for (const raw of sources) {
+        if (!raw) continue;
+        try {
+          const url = new URL(raw, location.href);
+          if (url.protocol === 'http:' || url.protocol === 'https:') return {present: true, url: url.href};
+        } catch (_) {}
+      }
+      return {present: true, url: ''};
+    }
+    return {present: false, url: ''};
+  };
+  const direct = readRoot(document);
+  if (direct.present) return direct;
+  ` + wechatRootsJS + `
+  for (const root of roots.slice(1)) {
+    const state = readRoot(root);
+    if (state.present) return state;
+  }
+  return {present: false, url: ''};
+}`
+
+type wechatPreviewState struct {
+	Present bool   `json:"present"`
+	URL     string `json:"url"`
+}
+
+const wechatClosePreviewJS = `() => {
+  const visible = (el) => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+  const namedClose = (el) => /close/i.test(String(el.className)) ||
+    /^(?:×|✕|✖|关闭)$/.test((el.innerText || el.getAttribute('aria-label') || '').trim());
+  const closeInRoot = (root) => {
+    const modal = root.querySelector('.media-full-screen-wrap');
+    if (!modal || !visible(modal)) return false;
+    const controls = [modal, modal.parentElement, modal.parentElement?.parentElement, root].filter(Boolean).flatMap((el) =>
+      [...el.querySelectorAll('button, [role="button"], [class*="close"], svg')]);
+    const close = controls.find((el) => visible(el) && namedClose(el));
+    if (close) { close.click(); return true; }
+    return false;
+  };
+  if (closeInRoot(document)) return true;
+  ` + wechatRootsJS + `
+  for (const root of roots.slice(1)) {
+    if (closeInRoot(root)) return true;
+  }
+  return false;
+}`
+
+func wechatPreviewStateOn(page, scope *rod.Page) wechatPreviewState {
+	var state wechatPreviewState
+	if wechatEvalJSON(scope, 2*time.Second, wechatPreviewMediaJS, &state) && state.Present {
+		return state
+	}
+	if scope != page {
+		_ = wechatEvalJSON(page, 2*time.Second, wechatPreviewMediaJS, &state)
+	}
+	return state
+}
+
+func wechatPreviewPresent(page *rod.Page) bool {
+	return wechatPreviewStateOn(page, page).Present
+}
+
+func wechatClosePreview(page, scope *rod.Page) error {
+	var clicked bool
+	if !wechatEvalJSON(scope, 2*time.Second, wechatClosePreviewJS, &clicked) || !clicked {
+		if scope != page {
+			_ = wechatEvalJSON(page, 2*time.Second, wechatClosePreviewJS, &clicked)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		if !wechatPreviewStateOn(page, scope).Present {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := page.Keyboard.Press(input.Escape); err != nil {
+		return errF("关闭视频预览失败: %v", err)
+	}
+	for i := 0; i < 5; i++ {
+		if !wechatPreviewStateOn(page, scope).Present {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errF("视频预览浮层未关闭")
+}
+
+func wechatPreviewURL(page *rod.Page, scope *rod.Page, rowIndex int, expectedID string) (string, error) {
+	if wechatPreviewStateOn(page, scope).Present {
+		return "", errF("第 %d 条视频打开前已有预览浮层", rowIndex+1)
+	}
+	var clicked bool
+	if !wechatEvalJSON(scope, 5*time.Second, wechatOpenPreviewJS, &clicked, rowIndex, expectedID) || !clicked {
+		return "", errF("第 %d 条视频的预览无法打开", rowIndex+1)
+	}
+	defer func() { _ = wechatClosePreview(page, scope) }()
+	for i := 0; i < 15; i++ {
+		state := wechatPreviewStateOn(page, scope)
+		if mediaURL := wechatMediaURL(state.URL); mediaURL != "" {
+			if err := wechatClosePreview(page, scope); err != nil {
+				return "", err
+			}
+			return mediaURL, nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return "", errF("第 %d 条视频的预览浮层没有 HTTP(S) video 地址", rowIndex+1)
 }
 
 func parseWechatAccount(text string) *Account {
@@ -246,24 +484,59 @@ func parseWechatAccount(text string) *Account {
 
 func findWechatContentFrame(page *rod.Page) *rod.Page {
 	frames := listFrames(page)
+	best, bestScore := frames[0], -1
 	for _, fr := range frames {
-		if strings.Contains(frameText(fr), "视频管理") {
+		if probe, ok := probeWechatList(fr); ok {
+			score := probe.Cards*100 + probe.Dates*10 + probe.Images
+			if score > bestScore {
+				best, bestScore = fr, score
+			}
+		}
+	}
+	if bestScore > 0 {
+		return best
+	}
+	for _, fr := range frames {
+		if strings.Contains(currentURL(fr), wechatListURL) {
 			return fr
 		}
 	}
-	best, bestLen := frames[0], len(frameText(frames[0]))
+	best, bestLen := frames[0], len(wechatPageText(frames[0]))
 	for _, fr := range frames[1:] {
-		if t := frameText(fr); len(t) > bestLen {
+		if t := wechatPageText(fr); len(t) > bestLen {
 			bestLen, best = len(t), fr
 		}
 	}
 	return best
 }
 
+func wechatPageText(page *rod.Page) string {
+	result, err := safeEval(page, 3*time.Second, `() => {
+  `+wechatRootsJS+`
+  return roots.map((root, i) => i ? root.textContent || '' : document.body?.innerText || '').join('\n');
+}`)
+	if err != nil || result == nil {
+		return ""
+	}
+	var text string
+	if err := result.Value.Unmarshal(&text); err != nil {
+		return ""
+	}
+	return text
+}
+
+func wechatEvalJSON(page *rod.Page, timeout time.Duration, js string, out interface{}, args ...interface{}) bool {
+	result, err := safeEval(page, timeout, js, args...)
+	if err != nil || result == nil {
+		return false
+	}
+	return result.Value.Unmarshal(out) == nil
+}
+
 func waitWechatContentFrame(page *rod.Page, timeoutS int) *rod.Page {
 	for i := 0; i < timeoutS; i++ {
 		fr := findWechatContentFrame(page)
-		if strings.Contains(frameText(fr), "视频管理") {
+		if wechatVideoListReady(page) {
 			return fr
 		}
 		time.Sleep(1 * time.Second)
@@ -282,6 +555,104 @@ func isWechatLoginPage(page *rod.Page) bool {
 		}
 	}
 	return false
+}
+
+func wechatVideoListReady(page *rod.Page) bool {
+	for _, fr := range listFrames(page) {
+		probe, ok := probeWechatList(fr)
+		if ok && (probe.Cards > 0 || probe.Dates > 0 && probe.Images > 0 || strings.Contains(currentURL(fr), wechatListURL) && probe.ListText) {
+			return true
+		}
+	}
+	return false
+}
+
+func wechatOnHomePage(page *rod.Page) bool {
+	u, err := urlParse(currentURL(page))
+	return err == nil && u.Hostname() == "channels.weixin.qq.com" && strings.TrimRight(u.Path, "/") == "/platform" && wechatPageText(page) != ""
+}
+
+func waitWechatVideoList(page *rod.Page, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	stable := 0
+	for time.Now().Before(deadline) {
+		if isWechatLoginPage(page) {
+			return false
+		}
+		if wechatVideoListReady(page) {
+			stable++
+			if stable >= 3 {
+				return true
+			}
+		} else {
+			stable = 0
+		}
+		if wechatOnHomePage(page) {
+			return false
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return false
+}
+
+func clickWechatVideoList(page *rod.Page) bool {
+	const clickMenuJS = `() => {
+  const visible = (el) => !!el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+  const links = [...document.querySelectorAll('a[href]')];
+  const route = links.find((el) => {
+    try { return visible(el) && new URL(el.href, location.href).pathname.includes('/platform/post/list'); }
+    catch (_) { return false; }
+  });
+  if (route) { route.click(); return true; }
+  const labels = new Set(['视频管理', '内容管理']);
+  const candidates = [...document.querySelectorAll('a,button,[role="menuitem"],li,div')];
+  const menu = candidates.find((el) => visible(el) && labels.has((el.innerText || '').trim()) && el.children.length < 4);
+  if (menu) { menu.click(); return true; }
+  return false;
+}`
+	for _, fr := range listFrames(page) {
+		var clicked bool
+		if wechatEvalJSON(fr, 3*time.Second, clickMenuJS, &clicked) && clicked {
+			return true
+		}
+	}
+	return false
+}
+
+func openWechatVideoList(page *rod.Page) error {
+	if isWechatLoginPage(page) {
+		return nil
+	}
+	if waitWechatVideoList(page, 2*time.Second) {
+		return nil
+	}
+	if err := page.Timeout(30 * time.Second).Navigate(wechatListURL); err != nil {
+		logErr("[wechat] 直接打开视频管理列表失败，尝试点击主页菜单:", err)
+	}
+	if waitWechatVideoList(page, 20*time.Second) {
+		return nil
+	}
+	if isWechatLoginPage(page) {
+		return nil
+	}
+	if !wechatOnHomePage(page) {
+		logInfo("[wechat] 视频管理列表仍未加载，重新打开列表页；当前页面:", wechatDiagnostic(page))
+		if err := page.Timeout(30 * time.Second).Navigate(wechatListURL); err == nil && waitWechatVideoList(page, 15*time.Second) {
+			return nil
+		}
+	}
+	if isWechatLoginPage(page) {
+		return nil
+	}
+	logInfo("[wechat] 重新打开列表页后仍未加载，尝试点击主页菜单；当前页面:", wechatDiagnostic(page))
+	if !clickWechatVideoList(page) {
+		return errF("视频管理列表未加载，且未找到可点击的“视频管理”菜单；页面诊断: %s", wechatDiagnostic(page))
+	}
+	if waitWechatVideoList(page, 15*time.Second) {
+		logInfo("[wechat] 已进入视频管理列表")
+		return nil
+	}
+	return errF("点击主页菜单后仍未进入视频管理列表；页面诊断: %s", wechatDiagnostic(page))
 }
 
 func downloadQR(b *rod.Browser, rawURL string) ([]byte, error) {
@@ -526,12 +897,13 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 	}()
 	if profileHasState {
 		logInfo("[wechat] 使用持久化浏览器配置:", opts.ProfileDir)
-	} else {
-		if cookies := state.ToRodCookies(); len(cookies) > 0 {
-			if err := b.SetCookies(cookies); err != nil {
-				return nil, err
-			}
+	}
+	if cookies := state.ToRodCookies(); len(cookies) > 0 {
+		if err := b.SetCookies(cookies); err != nil {
+			return nil, errF("恢复视频号登录凭证失败: %v", err)
 		}
+	}
+	if !profileHasState {
 		scraper.ApplyStorage(b, state)
 	}
 	page, err := b.Page(proto.TargetCreateTarget{})
@@ -544,7 +916,7 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 	_ = page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
 		Width: 1440, Height: 900, DeviceScaleFactor: 1, Mobile: false,
 	})
-	if err := page.Timeout(60 * time.Second).Navigate(wechatListURL); err != nil {
+	if err := openWechatVideoList(page); err != nil {
 		return nil, err
 	}
 	time.Sleep(4 * time.Second)
@@ -598,10 +970,10 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 		if opts.LoginOnly {
 			return wechatLoginResult(), nil
 		}
+		if err := openWechatVideoList(page); err != nil {
+			return nil, err
+		}
 		if !strings.Contains(currentURL(page), wechatListURL) {
-			if err := page.Timeout(60 * time.Second).Navigate(wechatListURL); err != nil {
-				return nil, err
-			}
 			time.Sleep(4 * time.Second)
 		}
 	}
@@ -615,42 +987,44 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 func wechatDiagnostic(page *rod.Page) string {
 	var parts []string
 	for _, fr := range listFrames(page) {
-		var info struct {
-			Rows int    `json:"rows"`
-			Text string `json:"text"`
-		}
-		if !evalJSON(fr, `() => ({rows: document.querySelectorAll('div.post-feed-item').length, text: (document.body?.innerText || '').slice(0, 180)})`, &info) {
+		probe, ok := probeWechatList(fr)
+		if !ok {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("url=%q rows=%d text=%q", currentURL(fr), info.Rows, info.Text))
+		parts = append(parts, fmt.Sprintf("url=%q cards=%d images=%d dates=%d shadow_roots=%d iframes=%d text=%q", currentURL(fr), probe.Cards, probe.Images, probe.Dates, probe.ShadowRoots, probe.Iframes, probe.Text))
 	}
 	return strings.Join(parts, "; ")
 }
 
 func collectWechat(page *rod.Page, b *rod.Browser, opts WechatOptions) (*Result, error) {
+	if err := openWechatVideoList(page); err != nil {
+		return nil, err
+	}
 	if !strings.Contains(currentURL(page), wechatListURL) {
-		if err := page.Timeout(60 * time.Second).Navigate(wechatListURL); err != nil {
-			return nil, err
-		}
 		time.Sleep(4 * time.Second)
 	}
-	scope := waitWechatContentFrame(page, 40)
+	logInfo("[wechat] 等待视频管理列表加载")
+	scope := waitWechatContentFrame(page, 15)
+	if !wechatVideoListReady(page) {
+		return nil, errF("视频管理列表未加载，停止采集；页面诊断: %s", wechatDiagnostic(page))
+	}
 	collectItems := func() []wechatRawItem {
 		var best []wechatRawItem
 		for _, fr := range listFrames(page) {
 			if items := extractWechatItems(fr); len(items) > len(best) {
 				best = items
+				scope = fr
 			}
 		}
 		return best
 	}
 	videos := collectItems()
-	for i := 0; i < 20 && len(videos) == 0; i++ {
+	for i := 0; i < 10 && len(videos) == 0; i++ {
 		time.Sleep(1 * time.Second)
 		videos = collectItems()
 	}
 	stable := 0
-	for i := 0; i < 30; i++ {
+	for i := 0; i < 30 && len(videos) > 0; i++ {
 		_, _ = safeEval(scope, 5*time.Second, wechatScrollJS)
 		time.Sleep(1500 * time.Millisecond)
 		newItems := collectItems()
@@ -662,23 +1036,23 @@ func collectWechat(page *rod.Page, b *rod.Browser, opts WechatOptions) (*Result,
 				videos = newItems
 			}
 			stable++
-			if stable >= 2 && len(videos) > 0 {
+			if stable >= 2 {
 				break
 			}
 		}
 	}
 	if len(videos) == 0 {
 		logInfo("[wechat] 列表为空，重新加载列表页重试一次")
-		if err := page.Timeout(60 * time.Second).Navigate(wechatListURL); err == nil {
+		if err := page.Timeout(30 * time.Second).Navigate(wechatListURL); err == nil {
 			time.Sleep(4 * time.Second)
-			_ = waitWechatContentFrame(page, 20)
+			_ = waitWechatContentFrame(page, 10)
 			for i := 0; i < 10 && len(videos) == 0; i++ {
 				time.Sleep(1 * time.Second)
 				videos = collectItems()
 			}
 		}
 	}
-	text := frameText(scope)
+	text := wechatPageText(scope)
 	if m := wechatCountRe.FindStringSubmatch(text); m != nil {
 		if n, _ := strconv.Atoi(m[1]); n != len(videos) {
 			log.Printf("提示: 页面显示视频数 %s，本次解析 %d 条", m[1], len(videos))
@@ -688,11 +1062,29 @@ func collectWechat(page *rod.Page, b *rod.Browser, opts WechatOptions) (*Result,
 	if len(videos) == 0 {
 		return nil, errF("视频列表未识别，无法确认采集结果；页面诊断: %s", wechatDiagnostic(page))
 	}
-	if err := page.Timeout(60 * time.Second).Navigate(wechatHomeURL); err != nil {
-		return nil, err
+	missingIDs := 0
+	for _, video := range videos {
+		if !validVideoID(video.VideoID) {
+			missingIDs++
+		}
 	}
-	time.Sleep(5 * time.Second)
-	account := parseWechatAccount(frameText(page))
+	if missingIDs > 0 {
+		return nil, errF("已识别到 %d 条视频，但有 %d 条缺少视频ID，停止保存；页面诊断: %s", len(videos), missingIDs, wechatDiagnostic(page))
+	}
+	for i := range videos {
+		mediaURL, err := wechatPreviewURL(page, scope, videos[i].RowIndex, videos[i].VideoID)
+		if err != nil {
+			return nil, errF("提取第 %d/%d 条视频的媒体地址失败: %v", i+1, len(videos), err)
+		}
+		videos[i].VideoURL = mediaURL
+		logInfo("[wechat] 已提取视频预览媒体地址:", i+1, "/", len(videos))
+	}
+	var accountText strings.Builder
+	for _, fr := range listFrames(page) {
+		accountText.WriteString(wechatPageText(fr))
+		accountText.WriteByte('\n')
+	}
+	account := parseWechatAccount(accountText.String())
 	if err := scraper.SaveState(b, opts.CookiePath); err != nil {
 		logErr("保存 cookie 失败:", err)
 	}
@@ -708,7 +1100,7 @@ func collectWechat(page *rod.Page, b *rod.Browser, opts WechatOptions) (*Result,
 		shares := toInt(v.Shares)
 		favorites := toInt(v.Favorites)
 		result.Videos = append(result.Videos, &Video{
-			VideoID: v.VideoID, Title: v.Title, PublishTime: v.PublishTime,
+			VideoID: v.VideoID, VideoURL: v.VideoURL, Title: v.Title, PublishTime: v.PublishTime,
 			Views: &views, Likes: &likes, Comments: &comments,
 			Shares: &shares, Favorites: &favorites,
 		})
