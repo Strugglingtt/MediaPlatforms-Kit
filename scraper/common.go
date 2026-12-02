@@ -2,7 +2,9 @@
 package scraper
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -66,17 +68,29 @@ type Result struct {
 }
 
 const (
-	LoginStageWaiting = "waiting_scan"
-	LoginStageScanned = "scanned"
-	LoginStageDone    = "done"
-	LoginStageTimeout = "timeout"
-	LoginStageFailed  = "failed"
-	LoginStageIdle    = "idle"
+	LoginStageWaiting      = "waiting_scan"
+	LoginStageVerification = "verification"
+	LoginStageScanned      = "scanned"
+	LoginStageDone         = "done"
+	LoginStageTimeout      = "timeout"
+	LoginStageFailed       = "failed"
+	LoginStageIdle         = "idle"
 )
 
 type PendingLogin struct {
 	mu                              sync.RWMutex
 	qrImage, qrPath, message, stage string
+	verification                    *LoginVerification
+	verificationID                  string
+	verificationSentAt              time.Time
+	verificationErrors              int
+	verificationPending             bool
+	verificationGap                 bool
+	verificationSendPending         bool
+	verificationSubmit              chan VerificationCommand
+	qrRefresh                       chan struct{}
+	qrRefreshResult                 chan error
+	qrRefreshPending                bool
 	started, updatedAt, finished    time.Time
 	result                          *Result
 	errMsg                          string
@@ -84,32 +98,57 @@ type PendingLogin struct {
 }
 
 func newPendingLogin(qrImage, qrPath, message string) *PendingLogin {
-	return &PendingLogin{qrImage: qrImage, qrPath: qrPath, message: message, stage: LoginStageWaiting, started: time.Now(), updatedAt: time.Now(), done: make(chan struct{})}
+	return &PendingLogin{qrImage: qrImage, qrPath: qrPath, message: message, stage: LoginStageWaiting, started: time.Now(), updatedAt: time.Now(), done: make(chan struct{}), qrRefresh: make(chan struct{}, 1), qrRefreshResult: make(chan error, 1)}
 }
 func NewPendingLogin(qrImage, qrPath, message string) *PendingLogin {
 	return newPendingLogin(qrImage, qrPath, message)
 }
 
+type LoginVerification struct {
+	ID                string `json:"verification_id"`
+	Method            string `json:"method"`
+	Step              string `json:"step"`
+	PhoneMasked       string `json:"phone_masked"`
+	RetryAfterSeconds int    `json:"retry_after_seconds"`
+	CanResend         bool   `json:"can_resend"`
+	CanSubmit         bool   `json:"can_submit"`
+	CodeLength        int    `json:"code_length"`
+	QRCode            string `json:"qr_code,omitempty"`
+	Action            string `json:"action,omitempty"`
+}
+
+type VerificationCommand struct {
+	VerificationID string `json:"verification_id"`
+	Action         string `json:"action"`
+	Code           string `json:"code,omitempty"`
+}
+
 type LoginStatus struct {
-	Platform    string  `json:"platform"`
-	Stage       string  `json:"stage"`
-	Waiting     bool    `json:"waiting_scan"`
-	QRImage     string  `json:"qr_image,omitempty"`
-	QRPath      string  `json:"qr_path,omitempty"`
-	QRUpdatedAt string  `json:"qr_updated_at,omitempty"`
-	Message     string  `json:"message,omitempty"`
-	StartedAt   string  `json:"started_at,omitempty"`
-	FinishedAt  string  `json:"finished_at,omitempty"`
-	Elapsed     int     `json:"elapsed_seconds"`
-	VideoCount  int     `json:"video_count,omitempty"`
-	Error       string  `json:"error,omitempty"`
-	Result      *Result `json:"result,omitempty"`
+	Verification *LoginVerification `json:"verification,omitempty"`
+	Platform     string             `json:"platform"`
+	Stage        string             `json:"stage"`
+	Waiting      bool               `json:"waiting_scan"`
+	QRImage      string             `json:"qr_image,omitempty"`
+	QRPath       string             `json:"qr_path,omitempty"`
+	QRUpdatedAt  string             `json:"qr_updated_at,omitempty"`
+	Message      string             `json:"message,omitempty"`
+	StartedAt    string             `json:"started_at,omitempty"`
+	FinishedAt   string             `json:"finished_at,omitempty"`
+	Elapsed      int                `json:"elapsed_seconds"`
+	VideoCount   int                `json:"video_count,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	Result       *Result            `json:"result,omitempty"`
 }
 
 func (p *PendingLogin) Status(platform string, includeResult bool) LoginStatus {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	st := LoginStatus{Platform: platform, Stage: p.stage, Waiting: p.stage == LoginStageWaiting || p.stage == LoginStageScanned, QRImage: p.qrImage, QRPath: p.qrPath, Message: p.message, StartedAt: p.started.Format("2006-01-02 15:04:05"), Error: p.errMsg}
+	if p.verification != nil && !p.verificationGap {
+		v := *p.verification
+		p.verificationState(&v, time.Now())
+		st.Verification = &v
+	}
 	if !p.updatedAt.IsZero() {
 		st.QRUpdatedAt = p.updatedAt.Format("2006-01-02 15:04:05")
 	}
@@ -123,12 +162,366 @@ func (p *PendingLogin) Status(platform string, includeResult bool) LoginStatus {
 	if p.result != nil {
 		st.VideoCount = p.result.VideoCount
 		if includeResult {
-			st.Result = p.result
+			copyResult := *p.result
+			copyResult.Session = nil
+			if p.result.Account != nil {
+				account := *p.result.Account
+				if account.Name != nil {
+					name := *account.Name
+					account.Name = &name
+				}
+				if account.Followers != nil {
+					followers := *account.Followers
+					account.Followers = &followers
+				}
+				if account.SphID != nil {
+					sphID := *account.SphID
+					account.SphID = &sphID
+				}
+				copyResult.Account = &account
+			}
+			copyResult.Videos = make([]*Video, len(p.result.Videos))
+			for i, video := range p.result.Videos {
+				if video == nil {
+					continue
+				}
+				v := *video
+				if v.Views != nil {
+					value := *v.Views
+					v.Views = &value
+				}
+				if v.Likes != nil {
+					value := *v.Likes
+					v.Likes = &value
+				}
+				if v.Comments != nil {
+					value := *v.Comments
+					v.Comments = &value
+				}
+				if v.Shares != nil {
+					value := *v.Shares
+					v.Shares = &value
+				}
+				if v.Favorites != nil {
+					value := *v.Favorites
+					v.Favorites = &value
+				}
+				copyResult.Videos[i] = &v
+			}
+			st.Result = &copyResult
 		}
 	}
 	return st
 }
 func (p *PendingLogin) Stage() string { p.mu.RLock(); defer p.mu.RUnlock(); return p.stage }
+func (p *PendingLogin) RequestQRRefresh() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	select {
+	case <-p.done:
+		return false
+	default:
+	}
+	if p.stage != LoginStageWaiting || p.qrRefreshPending || len(p.qrRefreshResult) != 0 {
+		return false
+	}
+	p.qrRefreshPending = true
+	p.qrRefresh <- struct{}{}
+	return true
+}
+func (p *PendingLogin) QRRefreshRequests() <-chan struct{} { return p.qrRefresh }
+func (p *PendingLogin) QRRefreshResults() <-chan error     { return p.qrRefreshResult }
+func (p *PendingLogin) CompleteQRRefresh(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.qrRefreshPending {
+		return
+	}
+	p.qrRefreshPending = false
+	p.qrRefreshResult <- err
+}
+func (p *PendingLogin) verificationState(v *LoginVerification, now time.Time) {
+	if v.Method != "sms" {
+		return
+	}
+	if !p.verificationSentAt.IsZero() {
+		wait := 60*time.Second - now.Sub(p.verificationSentAt)
+		if wait > 0 {
+			v.RetryAfterSeconds = int((wait + time.Second - 1) / time.Second)
+			v.CanResend = false
+		}
+		if now.Sub(p.verificationSentAt) >= 5*time.Minute && v.Step != "submitted" {
+			v.CanSubmit = false
+			v.Step = "expired"
+		}
+	}
+	if p.verificationErrors >= 5 {
+		v.CanSubmit = false
+		v.CanResend = true
+		v.Step = "locked"
+	}
+	if p.verificationSendPending && v.Step == "send" {
+		v.CanResend = false
+	}
+	if p.verificationPending || p.verificationGap {
+		v.CanSubmit = false
+		v.CanResend = false
+	}
+}
+func (p *PendingLogin) SetVerification(v *LoginVerification) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if v == nil {
+		p.verificationGap = true
+		if p.stage == LoginStageVerification {
+			p.stage = LoginStageWaiting
+		}
+		return
+	}
+	wasGap := p.verificationGap
+	p.verificationGap = false
+	vCopy := *v
+	newSession := p.verification == nil && !wasGap || p.verification != nil && p.verification.Method != vCopy.Method || p.verification != nil && p.verification.Method == "choice" && vCopy.Method == "sms"
+	if newSession {
+		id := make([]byte, 32)
+		if _, err := rand.Read(id); err != nil {
+			p.stage = LoginStageFailed
+			p.errMsg = "验证码会话生成失败"
+			return
+		}
+		p.verificationID = hex.EncodeToString(id)
+		p.verificationSentAt = time.Time{}
+		p.verificationErrors = 0
+		p.verificationPending = false
+		p.verificationSendPending = false
+	}
+	vCopy.ID = p.verificationID
+	if p.verification != nil {
+		if p.verification.Step == "selected" && vCopy.Method == "choice" {
+			vCopy.Step = "selected"
+		}
+		if p.verification.Step == "submitted" && vCopy.Step != "error" {
+			vCopy.Step = "submitted"
+			vCopy.CanSubmit = false
+		}
+		if !p.verificationSentAt.IsZero() && vCopy.Step == "send" && !p.verificationSendPending {
+			vCopy.Step = "code"
+			vCopy.CanSubmit = false
+			vCopy.CanResend = true
+		}
+	}
+	if p.verificationSendPending && (vCopy.Step == "code" || vCopy.Step == "error") {
+		p.verificationSentAt = time.Now()
+		p.verificationErrors = 0
+		p.verificationSendPending = false
+	}
+	if vCopy.Step == "error" && p.verification != nil && p.verification.Step == "submitted" {
+		p.verificationErrors++
+	}
+	if newSession && vCopy.Method == "sms" && (vCopy.Step == "code" || vCopy.Step == "error") {
+		p.verificationSentAt = time.Now()
+	}
+	if vCopy.Method == "sms" && vCopy.PhoneMasked != "" && !regexp.MustCompile(`^1\d{2}\*{3,8}\d{2,4}$`).MatchString(vCopy.PhoneMasked) {
+		vCopy.PhoneMasked = ""
+	}
+	p.verification = &vCopy
+	if p.verificationErrors >= 5 && vCopy.Method == "sms" {
+		p.verification.Step = "locked"
+		p.verification.CanSubmit = false
+		p.verification.CanResend = true
+	}
+	v.ID = vCopy.ID
+	p.stage = LoginStageVerification
+	if p.verificationSubmit == nil {
+		p.verificationSubmit = make(chan VerificationCommand, 1)
+	}
+}
+func (p *PendingLogin) SubmitVerification(cmd VerificationCommand) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	select {
+	case <-p.done:
+		return false
+	default:
+	}
+	if p.verificationSubmit == nil || p.verification == nil || p.stage != LoginStageVerification || p.verificationGap || cmd.VerificationID == "" || cmd.VerificationID != p.verificationID || p.verificationPending || cmd.Code != "" && cmd.Action != "submit" {
+		return false
+	}
+	v := *p.verification
+	p.verificationState(&v, time.Now())
+	switch cmd.Action {
+	case "select_sms":
+		if v.Method != "choice" || v.Step != "select_sms" || v.Action != "select_sms" {
+			return false
+		}
+	case "send":
+		if v.Method != "sms" || v.Step != "send" || !v.CanResend {
+			return false
+		}
+	case "resend":
+		if v.Method != "sms" || (v.Step != "code" && v.Step != "error" && v.Step != "expired" && v.Step != "locked") || !v.CanResend {
+			return false
+		}
+	case "submit":
+		if v.Method != "sms" || (v.Step != "code" && v.Step != "error") || !v.CanSubmit || len(cmd.Code) < 4 || len(cmd.Code) > 8 || !regexp.MustCompile(`^\d+$`).MatchString(cmd.Code) || v.CodeLength > 0 && len(cmd.Code) != v.CodeLength {
+			return false
+		}
+	default:
+		return false
+	}
+	select {
+	case p.verificationSubmit <- cmd:
+		p.verificationPending = true
+		return true
+	default:
+		return false
+	}
+}
+func (p *PendingLogin) CompleteVerification(cmd VerificationCommand, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.verification == nil || p.verificationID != cmd.VerificationID {
+		return
+	}
+	p.verificationPending = false
+	if err != nil {
+		p.message = err.Error()
+		return
+	}
+	switch cmd.Action {
+	case "send", "resend":
+		p.verificationSendPending = true
+	case "select_sms":
+		p.verification.Step = "selected"
+	case "submit":
+		p.verification.Step = "submitted"
+		p.verification.CanSubmit = false
+	}
+}
+func (p *PendingLogin) VerificationCommands() <-chan VerificationCommand {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.verificationSubmit
+}
+
+const selectSMSVerificationJS = `() => {
+  const norm = s => (s || '').replace(/\s+/g, '').trim();
+  const labels = ['手机刷脸验证', '接收短信验证码', '发送短信验证'];
+  const visible = e => {
+    const s = getComputedStyle(e);
+    const r = e.getBoundingClientRect();
+    return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) !== 0 && r.width > 0 && r.height > 0;
+  };
+  const text = e => norm(e.innerText || e.textContent);
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++) {
+    for (const e of roots[i].querySelectorAll('*')) if (e.shadowRoot) roots.push(e.shadowRoot);
+  }
+  for (const root of roots) {
+    const elements = [...root.querySelectorAll('*')].filter(visible);
+    if (!labels.every(label => elements.some(e => text(e) === label))) continue;
+    const leaf = elements.find(e => text(e) === labels[1] && ![...e.children].some(child => text(child) === labels[1]));
+    if (!leaf) continue;
+    let target = leaf;
+    for (let p = leaf.parentElement; p && text(p) === labels[1]; p = p.parentElement) {
+      target = p;
+      if (p.matches('button, a, [role="button"]') ||
+          p.parentElement && labels.some(label => label !== labels[1] && [...p.parentElement.children].some(sibling => text(sibling).includes(label)))) break;
+    }
+    if (!visible(target) || target.matches(':disabled, [aria-disabled="true"]')) return {clicked: false, reason: '短信验证选项不可点击'};
+    try { target.click(); } catch (err) { return {clicked: false, reason: '点击短信验证选项失败: ' + err.message}; }
+    return {clicked: true, reason: ''};
+  }
+  return {clicked: false, reason: '未找到同时包含三种验证方式的可见选项'};
+}`
+
+// SMSVerificationChoiceVisible reports whether the identity-verification method page is still shown.
+func SMSVerificationChoiceVisible(page *rod.Page) bool {
+	for _, fr := range ListFrames(page) {
+		var visible bool
+		if EvalJSON(fr, `() => { const roots = [document]; for (let i = 0; i < roots.length; i++) for (const e of roots[i].querySelectorAll('*')) if (e.shadowRoot) roots.push(e.shadowRoot); const t = roots.map(root => root === document ? document.body?.innerText || '' : root.textContent || '').join('').replace(/\s+/g, ''); return t.includes('身份验证') && ['手机刷脸验证', '接收短信验证码', '发送短信验证'].every(x => t.includes(x)); }`, &visible) && visible {
+			return true
+		}
+	}
+	return false
+}
+func DetectSMSVerificationChoice(page *rod.Page) *LoginVerification {
+	if SMSVerificationChoiceVisible(page) {
+		return &LoginVerification{Method: "choice", Step: "select_sms", Action: "select_sms"}
+	}
+	return nil
+}
+
+// SelectSMSVerification only chooses the SMS reception method on the identity-verification choice page.
+func SelectSMSVerification(page *rod.Page) bool {
+	clicked, _ := SelectSMSVerificationState(page)
+	return clicked
+}
+
+// SelectSMSVerificationState confirms that clicking SMS reception leaves the choice page.
+func SelectSMSVerificationState(page *rod.Page) (bool, string) {
+	if !SMSVerificationChoiceVisible(page) {
+		return false, "身份验证选择页不可见"
+	}
+	reason := "未找到可操作的短信验证选项"
+	for _, fr := range ListFrames(page) {
+		var res struct {
+			Clicked bool   `json:"clicked"`
+			Reason  string `json:"reason"`
+		}
+		if EvalJSON(fr, selectSMSVerificationJS, &res) {
+			if res.Clicked {
+				deadline := time.Now().Add(3 * time.Second)
+				for {
+					if !SMSVerificationChoiceVisible(page) {
+						return true, ""
+					}
+					if !time.Now().Before(deadline) {
+						return false, "已点击接收短信验证码，但身份验证选择页未切换"
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+			}
+			if res.Reason != "" {
+				reason = res.Reason
+			}
+		}
+	}
+	return false, reason
+}
+
+func DetectPhoneVerification(page *rod.Page, platform string) *LoginVerification {
+	var info struct {
+		Found  bool   `json:"found"`
+		Step   string `json:"step"`
+		Phone  string `json:"phone"`
+		Length int    `json:"length"`
+		Resend bool   `json:"resend"`
+	}
+	js := `() => { const t=(document.body?.innerText||''); if(!/身份验证|安全验证|短信验证码已发送|验证码已发送至/.test(t) && !/\b1\d{2}\*{3,8}\d{2,4}(?![\d*])/.test(t)) return {found:false}; const inputs=[...document.querySelectorAll('input')].filter(e=>e.getClientRects().length && !e.disabled); const code=inputs.find(e=>/验证码|短信|code/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||''))); const buttons=[...document.querySelectorAll('button,[role=button]')].filter(e=>e.getClientRects().length && !e.disabled && e.getAttribute('aria-disabled')!=='true'); const norm=e=>(e.innerText||'').replace(/\s+/g,'').trim(); const send=buttons.find(e=>/^(点击手机接收验证码|发送验证码|获取验证码|发送短信验证)$/.test(norm(e))); const m=t.match(/\b1\d{2}\*{3,8}\d{2,4}(?![\d*])/); if(code && /验证码|短信|手机|验证/.test(t)) { const invalid=/验证码.{0,6}(错误|无效|不正确)|(?:错误|无效|不正确).{0,6}验证码/.test(t); return {found:true,step:invalid?'error':'code',phone:m?m[0]:'',length:Number(code.maxLength)>0?Number(code.maxLength):6,resend:buttons.some(e=>/^(重新发送|重新发送验证码|再次发送)$/.test(norm(e)))}; } if(send) return {found:true,step:'send',phone:m?m[0]:'',resend:true}; return {found:false} }`
+	for _, fr := range ListFrames(page) {
+		if EvalJSON(fr, js, &info) && info.Found {
+			return &LoginVerification{Method: "sms", Step: info.Step, PhoneMasked: info.Phone, CodeLength: info.Length, CanSubmit: info.Step == "code" || info.Step == "error", CanResend: info.Resend}
+		}
+	}
+	return nil
+}
+func ApplyVerification(page *rod.Page, cmd VerificationCommand) error {
+	if cmd.Action != "submit" && cmd.Action != "resend" && cmd.Action != "send" {
+		return errf("不支持的验证码操作")
+	}
+	if cmd.Action == "submit" && (len(cmd.Code) < 4 || len(cmd.Code) > 8 || !regexp.MustCompile(`^\d+$`).MatchString(cmd.Code)) {
+		return errf("验证码格式无效")
+	}
+	for _, fr := range ListFrames(page) {
+		var ok bool
+		js := `(payload) => { const visible=e=>e.getClientRects().length&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'; const norm=e=>(e.innerText||'').replace(/\s+/g,'').trim(); const inputs=[...document.querySelectorAll('input')].filter(visible); const code=inputs.find(e=>/验证码|短信|code/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||''))); const buttons=[...document.querySelectorAll('button,[role=button]')].filter(visible); if(payload.action==='resend'||payload.action==='send'){const pattern=payload.action==='send'?/^(点击手机接收验证码|获取验证码|发送验证码|发送短信验证)$/:/^(重新发送|重新发送验证码|再次发送)$/;const b=buttons.find(e=>pattern.test(norm(e)));if(!b)return false;b.click();return true} if(!code)return false;const b=buttons.find(e=>/^(验证|确认|确定|提交|登录|确认验证|提交验证)$/.test(norm(e)));if(!b)return false;const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(code,payload.code);code.dispatchEvent(new Event('input',{bubbles:true}));code.dispatchEvent(new Event('change',{bubbles:true}));b.click();return true }`
+		if EvalJSON(fr, js, &ok, map[string]string{"action": cmd.Action, "code": cmd.Code}) && ok {
+			return nil
+		}
+	}
+	return errf("未找到可操作的验证码表单")
+}
 func (p *PendingLogin) setStage(stage, message string) {
 	p.mu.Lock()
 	p.stage = stage
@@ -137,7 +530,14 @@ func (p *PendingLogin) setStage(stage, message string) {
 	}
 	p.mu.Unlock()
 }
-func (p *PendingLogin) SetStage(stage, message string) { p.setStage(stage, message) }
+func (p *PendingLogin) SetStage(stage, message string) {
+	p.setStage(stage, message)
+	if stage == LoginStageWaiting {
+		p.mu.Lock()
+		p.verificationGap = false
+		p.mu.Unlock()
+	}
+}
 func (p *PendingLogin) setResult(res *Result, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

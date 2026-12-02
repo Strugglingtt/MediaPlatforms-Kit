@@ -319,6 +319,10 @@ func downloadQR(b *rod.Browser, rawURL string) ([]byte, error) {
 }
 
 func wechatCaptureQR(page *rod.Page, b *rod.Browser, qrPath string) error {
+	return captureWechatQR(page, b, qrPath, true)
+}
+
+func captureWechatQR(page *rod.Page, b *rod.Browser, qrPath string, wait bool) error {
 	if dir := filepath.Dir(qrPath); dir != "" {
 		_ = os.MkdirAll(dir, 0o755)
 	}
@@ -331,12 +335,15 @@ func wechatCaptureQR(page *rod.Page, b *rod.Browser, qrPath string) error {
 				break
 			}
 		}
-		if qrSrc != "" {
+		if qrSrc != "" || !wait {
 			break
 		}
 		time.Sleep(1 * time.Second)
 	}
 	if qrSrc == "" {
+		if !wait {
+			return errF("当前页面未找到登录二维码")
+		}
 		log.Println("警告：未能定位二维码图片，将保存整页截图作为兜底。")
 		return saveScreenshot(page, false, qrPath)
 	}
@@ -352,17 +359,38 @@ func wechatCaptureQR(page *rod.Page, b *rod.Browser, qrPath string) error {
 	if qrFrame != nil {
 		if el, err := qrFrame.Timeout(3 * time.Second).Element("img.web_qrcode_img, img.js_qrcode_img"); err == nil {
 			if bin, err := el.Screenshot(proto.PageCaptureScreenshotFormatPng, 0); err == nil && len(bin) > 0 {
-				_ = os.WriteFile(qrPath, bin, 0o644)
+				if err := os.WriteFile(qrPath, bin, 0o644); err != nil {
+					return err
+				}
 				log.Printf("二维码已通过元素截图保存至: %s", qrPath)
 				return nil
 			}
 		}
+	}
+	if !wait {
+		return errF("登录二维码下载和截图均失败")
 	}
 	log.Println("元素截图失败，改用整页截图")
 	if err := saveScreenshot(page, false, qrPath); err != nil {
 		return err
 	}
 	log.Printf("整页截图已保存至: %s", qrPath)
+	return nil
+}
+
+func refreshWechatQR(page *rod.Page, b *rod.Browser, path string, session *PendingLogin) error {
+	if session.Stage() != scraper.LoginStageWaiting {
+		return errF("当前不在等待扫码阶段")
+	}
+	if err := captureWechatQR(page, b, path, false); err != nil {
+		return err
+	}
+	bin, err := os.ReadFile(path)
+	if err != nil || len(bin) == 0 {
+		return errF("读取登录二维码失败: %v", err)
+	}
+	_, _, msg := session.QR()
+	session.UpdateQR(scraper.QRDataURL(bin), msg)
 	return nil
 }
 
@@ -380,8 +408,27 @@ func keepWechatLoginAlive(page *rod.Page, b *rod.Browser, opts WechatOptions, se
 	deadline := time.Now().Add(loginWaitDuration())
 	round := 0
 	for time.Now().Before(deadline) {
+		if verification := scraper.DetectPhoneVerification(page, "wechat"); verification != nil {
+			session.SetVerification(verification)
+			select {
+			case cmd := <-session.VerificationCommands():
+				var err error
+				if cmd.VerificationID != verification.ID {
+					err = errF("验证码页面已切换")
+				} else {
+					err = scraper.ApplyVerification(page, cmd)
+				}
+				if err != nil {
+					logErr("[wechat] 验证码操作失败:", err)
+				}
+				session.CompleteVerification(cmd, err)
+			default:
+			}
+		} else {
+			session.SetVerification(nil)
+		}
 		u := currentURL(page)
-		if strings.Contains(u, "/platform") || strings.Contains(u, "/post/list") {
+		if scraper.DetectPhoneVerification(page, "wechat") == nil && (strings.Contains(u, "/platform") || strings.Contains(u, "/post/list")) {
 			time.Sleep(3 * time.Second)
 			if err := scraper.SaveState(b, opts.CookiePath); err != nil {
 				logErr("[wechat] 保存 cookie 失败:", err)
@@ -407,15 +454,27 @@ func keepWechatLoginAlive(page *rod.Page, b *rod.Browser, opts WechatOptions, se
 			return
 		}
 		round++
-		if round%4 == 0 {
-			if err := wechatCaptureQR(page, b, opts.QRPath); err == nil {
-				if bin, err := os.ReadFile(opts.QRPath); err == nil {
-					_, _, msg := session.QR()
-					session.UpdateQR(scraper.QRDataURL(bin), msg)
-				}
+		if verification := scraper.DetectPhoneVerification(page, "wechat"); verification != nil {
+			time.Sleep(300 * time.Millisecond)
+			continue
+		}
+		manual := false
+		select {
+		case <-session.QRRefreshRequests():
+			manual = true
+		default:
+		}
+		if manual || round%3 == 0 {
+			err := refreshWechatQR(page, b, opts.QRPath, session)
+			if manual {
+				session.CompleteQRRefresh(err)
 			}
 		}
-		time.Sleep(5 * time.Second)
+		select {
+		case <-session.QRRefreshRequests():
+			session.CompleteQRRefresh(refreshWechatQR(page, b, opts.QRPath, session))
+		case <-time.After(5 * time.Second):
+		}
 	}
 	_ = os.Remove(opts.QRPath)
 	scraper.WriteStatus(opts.StatusPath, "", true, "扫码登录超时")

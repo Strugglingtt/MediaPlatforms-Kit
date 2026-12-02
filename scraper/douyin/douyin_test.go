@@ -1,12 +1,81 @@
 package douyin
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Strugglingtt/MediaPlatforms-Kit/scraper"
+	"github.com/go-rod/rod/lib/proto"
 )
+
+func TestShouldAutoSelectDouyinSMS(t *testing.T) {
+	valid := &scraper.LoginVerification{ID: "session-1", Method: "choice", Step: "select_sms", Action: "select_sms"}
+	if !shouldAutoSelectDouyinSMS(valid, "") {
+		t.Fatal("choice page should be selected automatically")
+	}
+	if shouldAutoSelectDouyinSMS(valid, "session-1") {
+		t.Fatal("same choice session must not be clicked repeatedly")
+	}
+	for _, verification := range []*scraper.LoginVerification{
+		nil,
+		{ID: "session-1", Method: "sms", Step: "send"},
+		{ID: "session-1", Method: "choice", Step: "selected", Action: "select_sms"},
+		{Method: "choice", Step: "select_sms", Action: "select_sms"},
+	} {
+		if shouldAutoSelectDouyinSMS(verification, "") {
+			t.Fatalf("unexpected auto-selection for %+v", verification)
+		}
+	}
+}
+
+func TestDouyinVerificationEntry(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatalf("launch browser: %v", err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, html string
+		pending    bool
+	}{
+		{"choice", `<h2>身份验证</h2><div>手机刷脸验证</div><div>接收短信验证码</div><div>发送短信验证</div>`, true},
+		{"sms", `<h2>身份验证</h2><p>验证码已发送至 138****1234</p><input placeholder="短信验证码" maxlength="6"><button>确认验证</button>`, true},
+		{"verification qr", `<h2>身份验证</h2><p>手机刷脸验证</p><img alt="验证二维码" src="data:image/png;base64,iVBORw0KGgo=">`, true},
+		{"login qr", `<h2>扫码登录</h2><img alt="登录二维码" src="data:image/png;base64,iVBORw0KGgo=">`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(tc.html)); err != nil {
+				t.Fatal(err)
+			}
+			if got := douyinVerificationPending(page); got != tc.pending {
+				t.Fatalf("verification pending = %v, want %v", got, tc.pending)
+			}
+			if tc.pending {
+				start := time.Now()
+				if waitDouyinMenu(page, 2) != nil || time.Since(start) >= time.Second {
+					t.Fatal("menu wait did not leave verification page promptly")
+				}
+				if err := refreshDouyinQR(page, nil); err == nil {
+					t.Fatal("refreshed login QR on verification page")
+				}
+				if got := evalText(page, `() => document.body.innerText`); got == "" {
+					t.Fatal("verification page disappeared")
+				}
+			}
+		})
+	}
+}
 
 func TestConfigAndInvalidCookie(t *testing.T) {
 	dir := t.TempDir()
