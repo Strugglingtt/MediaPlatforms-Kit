@@ -185,7 +185,7 @@ const qrTopmostJS = `() => {
 
 const verificationQRContextJS = `() => {
   const t = (document.body && document.body.innerText || '').replace(/\s+/g, '');
-  return /身份验证|安全验证|手机刷脸验证|接收短信验证码|发送短信验证/.test(t);
+  return /身份验证|安全验证|双重校验|二次验证|手机刷脸验证|接收短信验证码|发送短信验证/.test(t);
 }`
 
 const creatorContentJS = `() => {
@@ -278,21 +278,29 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 	deadline := time.Now().Add(loginWaitDuration())
 	round := 0
 	autoChoiceAttempted := ""
+	var autoChoiceRetryAt time.Time
 	for time.Now().Before(deadline) {
 		verification := scraper.DetectSMSVerificationChoice(page)
 		if verification == nil {
 			verification = scraper.DetectPhoneVerification(page, "douyin")
 		}
+		if verification == nil || verification.Method != "choice" {
+			autoChoiceAttempted = ""
+		}
 		verificationQR := false
 		switch {
 		case verification != nil:
 			session.SetVerification(verification)
-			if shouldAutoSelectDouyinSMS(verification, autoChoiceAttempted) {
+			if shouldAutoSelectDouyinSMS(verification, autoChoiceAttempted) && !time.Now().Before(autoChoiceRetryAt) {
 				autoChoiceAttempted = verification.ID
 				cmd := scraper.VerificationCommand{VerificationID: verification.ID, Action: "select_sms"}
 				err := autoSelectDouyinSMS(page, verification)
 				if err != nil {
 					logErr("[douyin] 自动选择短信验证失败:", err)
+					autoChoiceAttempted = ""
+					autoChoiceRetryAt = time.Now().Add(3 * time.Second)
+				} else {
+					logInfo("[douyin] 已点击接收短信验证码，身份验证选择页已切换")
 				}
 				session.CompleteVerification(cmd, err)
 			}
@@ -320,8 +328,12 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 			}
 		case onVerificationQRPage(page):
 			verificationQR = true
-			if !captureVerificationQR(page, session) && round%10 == 0 {
-				logInfo("[douyin] 身份验证页未识别到可操作校验，页面文本:", verificationPageSnippet(page))
+			if !captureVerificationQR(page, session) {
+				session.SetVerification(nil)
+				session.SetStage(scraper.LoginStageVerification, "身份验证页面已打开，正在识别验证方式")
+				if round%10 == 0 {
+					logInfo("[douyin] 身份验证页未识别到可操作校验，页面文本:", verificationPageSnippet(page))
+				}
 			}
 		default:
 			session.SetVerification(nil)
@@ -356,28 +368,7 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 		case <-session.QRRefreshRequests():
 			var refreshErr error
 			if verificationQR {
-				if verification == nil || verification.Method != "qr" || verification.Step != "scan" || session.Stage() != scraper.LoginStageVerification {
-					refreshErr = errf("二次验证二维码页面已切换")
-				} else if !douyinClickQRRefresh(page) {
-					refreshErr = errf("二次验证二维码页面没有可点击的刷新控件")
-				} else {
-					deadline := time.Now().Add(5 * time.Second)
-					captured := false
-					for time.Now().Before(deadline) {
-						if !onVerificationQRPage(page) {
-							refreshErr = errf("二次验证二维码页面已切换")
-							break
-						}
-						if captureVerificationQR(page, session) {
-							captured = true
-							break
-						}
-						time.Sleep(100 * time.Millisecond)
-					}
-					if refreshErr == nil && !captured {
-						refreshErr = errf("刷新后二次验证二维码截图失败")
-					}
-				}
+				refreshErr = refreshDouyinVerificationQR(page, session)
 			} else if session.Stage() != scraper.LoginStageWaiting {
 				refreshErr = errf("当前不在等待扫码阶段")
 			} else {
@@ -610,6 +601,28 @@ func captureVerificationQR(page *rod.Page, session *PendingLogin) bool {
 	}
 	session.SetVerification(&scraper.LoginVerification{Method: "qr", Step: "scan", QRCode: QRDataURL(bin)})
 	return true
+}
+
+func refreshDouyinVerificationQR(page *rod.Page, session *PendingLogin) error {
+	status := session.Status("douyin", false)
+	verification := status.Verification
+	if status.Stage != scraper.LoginStageVerification || verification == nil || verification.Method != "qr" || verification.Step != "scan" || !onVerificationQRPage(page) {
+		return errf("二次验证二维码页面已切换")
+	}
+	if !douyinClickQRRefresh(page) {
+		return errf("二次验证二维码页面没有可点击的刷新控件")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !onVerificationQRPage(page) {
+			return errf("二次验证二维码页面已切换")
+		}
+		if captureVerificationQR(page, session) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errf("刷新后二次验证二维码截图失败")
 }
 
 func douyinQRExpired(page *rod.Page) bool {

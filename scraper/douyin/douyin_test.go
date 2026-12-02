@@ -51,7 +51,8 @@ func TestDouyinVerificationEntry(t *testing.T) {
 	}{
 		{"choice password", `<h2>身份验证</h2><div><span>手机刷脸验证</span></div><div><span>接收短信验证码</span></div><div>验证登录密码</div>`, true},
 		{"choice send", `<h2>身份验证</h2><div>手机刷脸验证</div><div>接收短信验证码</div><div>发送短信验证</div>`, true},
-		{"choice send", `<h2>身份验证</h2><div>接收短信验证码</div><div>发送短信验证</div>`, true},
+		{"two-option choice", `<h2>身份验证</h2><div>接收短信验证码</div><div>发送短信验证</div>`, true},
+		{"double verification choice", `<h2>双重校验</h2><div>手机刷脸验证</div><div>接收验证码</div>`, true},
 		{"hidden choice", `<h2>身份验证</h2><div>手机刷脸验证</div><div style="display:none">接收短信验证码</div><div>验证登录密码</div>`, true},
 		{"sms", `<h2>身份验证</h2><p>验证码已发送至 138****1234</p><input placeholder="短信验证码" maxlength="6"><button>确认验证</button>`, true},
 		{"verification qr", `<h2>身份验证</h2><p>手机刷脸验证</p><img alt="验证二维码" src="data:image/png;base64,iVBORw0KGgo=">`, true},
@@ -81,6 +82,79 @@ func TestDouyinVerificationEntry(t *testing.T) {
 				}
 				if got := evalText(page, `() => document.body.innerText`); got == "" {
 					t.Fatal("verification page disappeared")
+				}
+			}
+		})
+	}
+}
+
+func TestDouyinVerificationQRRefresh(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatalf("launch browser: %v", err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<h2>身份验证</h2><div>手机刷脸验证，请扫描二维码<canvas width="120" height="120" aria-label="验证二维码"></canvas></div><script>
+	const qr = document.querySelector('canvas');
+	const ctx = qr.getContext('2d');
+	ctx.fillStyle = 'black'; ctx.fillRect(0, 0, 120, 120);
+	window.refreshCount = 0;
+	</script>`
+	load := func(html string) {
+		t.Helper()
+		if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, html, wantError string
+		wantClick             bool
+	}{
+		{"refresh", fixture + `<button onclick="refreshCount++; ctx.fillStyle = 'white'; ctx.fillRect(0, 0, 120, 120)">刷新二维码</button>`, "", true},
+		{"no control", fixture, "没有可点击的刷新控件", false},
+		{"stale verification", fixture + `<button onclick="refreshCount++">刷新二维码</button>`, "二次验证二维码页面已切换", false},
+		{"switched to login QR", fixture + `<button onclick="refreshCount++">刷新二维码</button>`, "二次验证二维码页面已切换", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			load(tc.html)
+			session := scraper.NewPendingLogin("", "", "等待验证")
+			if !captureVerificationQR(page, session) {
+				t.Fatal("initial verification QR not captured")
+			}
+			before := session.Status("douyin", false).Verification
+			if before == nil || before.Method != "qr" || before.Step != "scan" || before.QRCode == "" {
+				t.Fatalf("invalid verification state: %+v", before)
+			}
+			if !session.RequestQRRefresh() {
+				t.Fatal("verification QR refresh request rejected")
+			}
+			<-session.QRRefreshRequests()
+			if tc.name == "stale verification" {
+				session.SetVerification(nil)
+			}
+			if tc.name == "switched to login QR" {
+				load(`<h2>扫码登录</h2><button onclick="window.refreshCount++">刷新二维码</button><script>window.refreshCount = 0</script>`)
+			}
+			session.CompleteQRRefresh(refreshDouyinVerificationQR(page, session))
+			err := <-session.QRRefreshResults()
+			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
+				t.Fatalf("refresh error = %v, want %q", err, tc.wantError)
+			}
+			var clicks int
+			if !evalJSON(page, `() => window.refreshCount`, &clicks) || (clicks > 0) != tc.wantClick {
+				t.Fatalf("refresh clicks = %d, want click %v", clicks, tc.wantClick)
+			}
+			if tc.wantError == "" {
+				after := session.Status("douyin", false).Verification
+				if after == nil || after.QRCode == before.QRCode {
+					t.Fatal("refresh did not update verification QR screenshot")
 				}
 			}
 		})
