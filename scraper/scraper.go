@@ -10,6 +10,7 @@ type Config struct {
 	StatusPath  string
 	Headless    bool
 	WaitForScan bool
+	Cancel      <-chan struct{}
 }
 
 // Scraper supports login without collecting videos and independent video collection.

@@ -51,7 +51,7 @@ var (
 	loginWaitDuration = scraper.LoginWaitDuration
 	wechatBrowserArgs = []string{"no-sandbox", "disable-setuid-sandbox", "disable-dev-shm-usage", "disable-blink-features=AutomationControlled"}
 	wechatNumRe       = regexp.MustCompile(`^\d+(?:\.\d+)?[万亿]?$`)
-	wechatIDRe        = regexp.MustCompile(`视频号ID[:：]\s*([A-Za-z0-9_\-]+)`)
+	wechatIDRe        = regexp.MustCompile(`(?i)视频号\s*ID\s*[:：]?\s*([A-Za-z0-9_\-]+)`)
 	wechatFollowerRe  = regexp.MustCompile(`关注者\s*([\d.]+[万亿]?)`)
 	wechatCountRe     = regexp.MustCompile(`视频\s*[（(]\s*(\d+)\s*[)）]`)
 	dateRe            = regexp.MustCompile(`^(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2})$`)
@@ -474,12 +474,32 @@ func parseWechatAccount(text string) *Account {
 	}
 	if m := wechatIDRe.FindStringSubmatch(text); m != nil {
 		acc.SphID = &m[1]
+		acc.ExternalID = &m[1]
 	}
 	if m := wechatFollowerRe.FindStringSubmatch(text); m != nil {
 		v := toInt(m[1])
 		acc.Followers = &v
 	}
 	return acc
+}
+
+func wechatHomeAccount(page *rod.Page) (*Account, error) {
+	if err := page.Timeout(30 * time.Second).Navigate(wechatHomeURL); err != nil {
+		return nil, errF("打开视频号首页失败: %v", err)
+	}
+	for i := 0; i < 10; i++ {
+		var text strings.Builder
+		for _, frame := range listFrames(page) {
+			text.WriteString(wechatPageText(frame))
+			text.WriteByte('\n')
+		}
+		account := parseWechatAccount(text.String())
+		if account.ExternalID != nil {
+			return account, nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return nil, errF("未能从视频号首页识别视频号ID")
 }
 
 func findWechatContentFrame(page *rod.Page) *rod.Page {
@@ -729,7 +749,7 @@ func captureWechatQR(page *rod.Page, b *rod.Browser, qrPath string, wait bool) e
 	}
 	if qrFrame != nil {
 		if el, err := qrFrame.Timeout(3 * time.Second).Element("img.web_qrcode_img, img.js_qrcode_img"); err == nil {
-			if bin, err := el.Screenshot(proto.PageCaptureScreenshotFormatPng, 0); err == nil && len(bin) > 0 {
+			if bin, err := scraper.SafeElementScreenshot(el, proto.PageCaptureScreenshotFormatPng, 0); err == nil && len(bin) > 0 {
 				if err := os.WriteFile(qrPath, bin, 0o644); err != nil {
 					return err
 				}
@@ -773,12 +793,19 @@ func saveScreenshot(p *rod.Page, fullPage bool, path string) error {
 	return os.WriteFile(path, bin, 0o644)
 }
 
-func keepWechatLoginAlive(page *rod.Page, b *rod.Browser, opts WechatOptions, session *PendingLogin) {
+func keepWechatLoginAlive(page *rod.Page, b *rod.Browser, opts WechatOptions, session *PendingLogin, closeBrowser func()) {
 	defer session.Finish()
-	defer b.Close()
+	defer closeBrowser()
 	deadline := time.Now().Add(loginWaitDuration())
 	round := 0
 	for time.Now().Before(deadline) {
+		select {
+		case <-opts.Cancel:
+			return
+		case <-scraper.BrowserServiceDone():
+			return
+		default:
+		}
 		if verification := scraper.DetectPhoneVerification(page, "wechat"); verification != nil {
 			session.SetVerification(verification)
 			select {
@@ -809,7 +836,14 @@ func keepWechatLoginAlive(page *rod.Page, b *rod.Browser, opts WechatOptions, se
 			_ = os.Remove(opts.QRPath)
 			if opts.LoginOnly {
 				scraper.WriteStatus(opts.StatusPath, "", false, "登录成功")
-				session.SetResult(wechatLoginResult(), nil)
+				account, err := wechatHomeAccount(page)
+				session.SetResult(wechatLoginResult(account), err)
+				if opts.Cancel != nil {
+					select {
+					case <-opts.Cancel:
+					case <-scraper.BrowserServiceDone():
+					}
+				}
 				return
 			}
 			scraper.WriteStatus(opts.StatusPath, "", false, "登录成功，正在采集数据")
@@ -861,10 +895,11 @@ type WechatOptions struct {
 	StatusPath string
 	NoWaitScan bool
 	LoginOnly  bool
+	Cancel     <-chan struct{}
 }
 
-func wechatLoginResult() *Result {
-	return &Result{Platform: "wechat", FetchedAt: nowStr(), Videos: []*Video{}, Message: "登录成功"}
+func wechatLoginResult(account *Account) *Result {
+	return &Result{Platform: "wechat", Account: account, FetchedAt: nowStr(), Videos: []*Video{}, Message: "登录成功"}
 }
 
 func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
@@ -881,6 +916,13 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 	if err != nil {
 		return nil, err
 	}
+	select {
+	case <-opts.Cancel:
+		return nil, errF("登录连接已断开")
+	case <-scraper.BrowserServiceDone():
+		return nil, errF("浏览器服务正在关闭")
+	default:
+	}
 	profileHasState := scraper.PrepareProfile(opts.ProfileDir)
 	b, err := scraper.LaunchBrowser(scraper.BrowserOptions{
 		Headless: opts.Headless, Bin: chrome, UserAgent: wechatUA,
@@ -889,10 +931,11 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 	if err != nil {
 		return nil, errF("浏览器启动失败: %v（配置目录 %s 可能被其他浏览器进程占用；可用 videoscraper cleanup 清理残留进程后重试）", err, opts.ProfileDir)
 	}
+	closeBrowser := scraper.CloseBrowserOnCancel(b, opts.Cancel)
 	handedOff := false
 	defer func() {
 		if !handedOff {
-			b.Close()
+			closeBrowser()
 		}
 	}()
 	if profileHasState {
@@ -919,7 +962,14 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 	if err := openWechatVideoList(page); err != nil {
 		return nil, err
 	}
-	time.Sleep(4 * time.Second)
+	if opts.NoWaitScan {
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) && !isWechatLoginPage(page) && !wechatVideoListReady(page) {
+			time.Sleep(250 * time.Millisecond)
+		}
+	} else {
+		time.Sleep(4 * time.Second)
+	}
 	if isWechatLoginPage(page) {
 		if opts.QRPath == "" {
 			return nil, errF("登录已失效，且未指定 qr_path 无法截取二维码。")
@@ -935,7 +985,7 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 			scraper.WriteStatus(opts.StatusPath, "", true, "等待扫码登录")
 			logInfo("[wechat] 已返回二维码，浏览器保持运行等待扫码，最长", loginWaitDuration())
 			handedOff = true
-			go keepWechatLoginAlive(page, b, opts, session)
+			go keepWechatLoginAlive(page, b, opts, session, closeBrowser)
 			message := "登录已过期，请扫描返回的二维码；扫码成功后浏览器会自动保存登录状态并继续采集数据"
 			if opts.LoginOnly {
 				message = "登录已过期，请扫描返回的二维码；扫码成功后浏览器会自动保存登录状态"
@@ -968,7 +1018,21 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 		_ = os.Remove(opts.QRPath)
 		scraper.WriteStatus(opts.StatusPath, "", false, "登录成功")
 		if opts.LoginOnly {
-			return wechatLoginResult(), nil
+			account, err := wechatHomeAccount(page)
+			if err != nil {
+				return nil, err
+			}
+			if opts.Cancel != nil {
+				handedOff = true
+				go func() {
+					select {
+					case <-opts.Cancel:
+					case <-scraper.BrowserServiceDone():
+					}
+					closeBrowser()
+				}()
+			}
+			return wechatLoginResult(account), nil
 		}
 		if err := openWechatVideoList(page); err != nil {
 			return nil, err
@@ -979,7 +1043,21 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 	}
 	if opts.LoginOnly {
 		scraper.WriteStatus(opts.StatusPath, "", false, "登录成功")
-		return wechatLoginResult(), nil
+		account, err := wechatHomeAccount(page)
+		if err != nil {
+			return nil, err
+		}
+		if opts.Cancel != nil {
+			handedOff = true
+			go func() {
+				select {
+				case <-opts.Cancel:
+				case <-scraper.BrowserServiceDone():
+				}
+				closeBrowser()
+			}()
+		}
+		return wechatLoginResult(account), nil
 	}
 	return collectWechat(page, b, opts)
 }

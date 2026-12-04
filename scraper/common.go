@@ -40,9 +40,10 @@ func errf(format string, args ...interface{}) error {
 func Errf(format string, args ...interface{}) error { return errf(format, args...) }
 
 type Account struct {
-	Name      *string `json:"name,omitempty"`
-	Followers *int64  `json:"followers,omitempty"`
-	SphID     *string `json:"sph_id,omitempty"`
+	Name       *string `json:"name,omitempty"`
+	Followers  *int64  `json:"followers,omitempty"`
+	SphID      *string `json:"sph_id,omitempty"`
+	ExternalID *string `json:"external_id,omitempty"`
 }
 type Video struct {
 	VideoID     string `json:"video_id"`
@@ -87,6 +88,7 @@ type PendingLogin struct {
 	verificationErrors              int
 	verificationPending             bool
 	verificationGap                 bool
+	verificationObserved            bool
 	verificationSendPending         bool
 	verificationSubmit              chan VerificationCommand
 	qrRefresh                       chan struct{}
@@ -145,6 +147,11 @@ func (p *PendingLogin) Status(platform string, includeResult bool) LoginStatus {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	st := LoginStatus{Platform: platform, Stage: p.stage, Waiting: p.stage == LoginStageWaiting || p.stage == LoginStageScanned, QRImage: p.qrImage, QRPath: p.qrPath, Message: p.message, StartedAt: p.started.Format("2006-01-02 15:04:05"), Error: p.errMsg}
+	if p.verificationGap && p.verificationObserved && p.stage == LoginStageWaiting {
+		st.Stage = LoginStageVerification
+		st.Waiting = false
+		st.QRImage = ""
+	}
 	if p.verification != nil && !p.verificationGap {
 		v := *p.verification
 		p.verificationState(&v, time.Now())
@@ -284,6 +291,7 @@ func (p *PendingLogin) SetVerification(v *LoginVerification) {
 		return
 	}
 	p.verificationGap = false
+	p.verificationObserved = true
 	vCopy := *v
 	newSession := p.verificationID == "" || p.verification != nil && p.verification.Method != vCopy.Method || p.verification != nil && p.verification.Method == "choice" && vCopy.Method == "sms"
 	if newSession {
@@ -632,9 +640,14 @@ func (p *PendingLogin) setStage(stage, message string) {
 }
 func (p *PendingLogin) SetStage(stage, message string) {
 	p.setStage(stage, message)
-	if stage == LoginStageWaiting {
+	if stage == LoginStageWaiting || stage == LoginStageVerification {
 		p.mu.Lock()
-		p.verificationGap = false
+		if stage == LoginStageWaiting {
+			p.verificationGap = false
+			p.verificationObserved = false
+		} else {
+			p.verificationObserved = true
+		}
 		p.mu.Unlock()
 	}
 }
@@ -672,6 +685,10 @@ func (p *PendingLogin) QR() (image, path, message string) {
 func (p *PendingLogin) updateQR(image, message string) {
 	p.mu.Lock()
 	p.qrImage = image
+	p.verification = nil
+	p.verificationID = ""
+	p.verificationGap = false
+	p.verificationObserved = false
 	if message != "" {
 		p.message = message
 	}
@@ -1075,7 +1092,44 @@ func launchBrowser(opts browserOptions) (*rod.Browser, error) {
 	time.Sleep(1200 * time.Millisecond)
 	return launchBrowserOnce(opts)
 }
-func LaunchBrowser(opts BrowserOptions) (*rod.Browser, error) { return launchBrowser(opts) }
+func LaunchBrowser(opts BrowserOptions) (*rod.Browser, error) {
+	if !browserService.startLaunch() {
+		return nil, errf("浏览器服务正在关闭")
+	}
+	defer browserService.launches.Done()
+	b, err := launchBrowser(opts)
+	if err != nil {
+		return nil, err
+	}
+	browserService.register(b, func() { _ = b.Close() })
+	return b, nil
+}
+
+func CloseBrowserOnCancel(b *rod.Browser, cancel <-chan struct{}) func() {
+	return browserService.closeOnCancel(b, cancel)
+}
+
+func closeOnCancel(cancel <-chan struct{}, cleanup func()) func() {
+	var once sync.Once
+	closed := make(chan struct{})
+	closeOnce := func() {
+		once.Do(func() {
+			cleanup()
+			close(closed)
+		})
+	}
+	if cancel != nil {
+		go func() {
+			select {
+			case <-cancel:
+				closeOnce()
+			case <-closed:
+			}
+		}()
+	}
+	return closeOnce
+}
+
 func launchBrowserOnce(opts browserOptions) (*rod.Browser, error) {
 	l := launcher.New().Headless(opts.Headless).Leakless(false)
 	if opts.Bin != "" {
@@ -1194,6 +1248,17 @@ func safeElementEval(el *rod.Element, js string) (res *proto.RuntimeRemoteObject
 }
 func SafeElementEval(el *rod.Element, js string) (*proto.RuntimeRemoteObject, error) {
 	return safeElementEval(el, js)
+}
+func SafeElementScreenshot(el *rod.Element, format proto.PageCaptureScreenshotFormat, quality int) (bin []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			bin, err = nil, errf("元素截图时页面已失效: %v", r)
+		}
+	}()
+	if el == nil {
+		return nil, errf("截图元素为空")
+	}
+	return el.Screenshot(format, quality)
 }
 func evalText(p *rod.Page, js string) string {
 	var s string

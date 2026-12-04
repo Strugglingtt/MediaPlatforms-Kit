@@ -18,6 +18,7 @@ func (c *client) options(loginOnly bool) WechatOptions {
 		Headless:   c.config.Headless,
 		NoWaitScan: !c.config.WaitForScan,
 		LoginOnly:  loginOnly,
+		Cancel:     c.config.Cancel,
 	}
 }
 

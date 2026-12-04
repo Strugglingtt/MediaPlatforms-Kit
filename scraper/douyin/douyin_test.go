@@ -32,6 +32,40 @@ func TestShouldAutoSelectDouyinSMS(t *testing.T) {
 	}
 }
 
+func TestParseDouyinHomeAccount(t *testing.T) {
+	account := parseDouyinHomeAccount("账号名称：测试号\n抖音号：dy_12345\n粉丝数：120")
+	if account.Name == nil || *account.Name != "测试号" || account.ExternalID == nil || *account.ExternalID != "dy_12345" {
+		t.Fatalf("unexpected account: %+v", account)
+	}
+	if account := parseDouyinHomeAccount("昵称：测试号\n粉丝数：120"); account.ExternalID != nil {
+		t.Fatalf("unexpected external ID: %+v", account)
+	}
+}
+
+func TestWaitDouyinMenuOrQRReturnsVisibleLoginQR(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<h2>扫码登录</h2><img alt="登录二维码" style="width:120px;height:120px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==">`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	menu, qr := waitDouyinMenuOrQR(page, 20, true)
+	if menu != nil || qr == nil || time.Since(started) > 5*time.Second {
+		t.Fatalf("login QR detection took %s; menu=%v qr=%v", time.Since(started), menu != nil, qr != nil)
+	}
+}
+
 func TestDouyinVerificationEntry(t *testing.T) {
 	if scraper.FindChrome() == "" {
 		t.Skip("Chrome is not installed")

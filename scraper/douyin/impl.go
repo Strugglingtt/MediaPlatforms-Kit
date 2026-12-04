@@ -271,15 +271,22 @@ func autoSelectDouyinSMS(page *rod.Page, verification *scraper.LoginVerification
 	return nil
 }
 
-func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, session *PendingLogin) {
+func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, session *PendingLogin, closeBrowser func()) {
 	defer session.Finish()
-	defer b.Close()
+	defer closeBrowser()
 
 	deadline := time.Now().Add(loginWaitDuration())
 	round := 0
 	autoChoiceAttempted := ""
 	var autoChoiceRetryAt time.Time
 	for time.Now().Before(deadline) {
+		select {
+		case <-opts.Cancel:
+			return
+		case <-scraper.BrowserServiceDone():
+			return
+		default:
+		}
 		verification := scraper.DetectSMSVerificationChoice(page)
 		if verification == nil {
 			verification = scraper.DetectPhoneVerification(page, "douyin")
@@ -347,7 +354,20 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 			_ = os.Remove(opts.QRPath)
 			if opts.LoginOnly {
 				WriteStatus(opts.StatusPath, "douyin", false, "登录成功")
-				session.SetResult(douyinLoginResult(), nil)
+				account := douyinHomeAccount(page)
+				if account.ExternalID == nil {
+					session.SetResult(nil, errf("未能从抖音首页识别抖音号ID"))
+					return
+				}
+				loginResult := douyinLoginResult()
+				loginResult.Account = account
+				session.SetResult(loginResult, nil)
+				if opts.Cancel != nil {
+					select {
+					case <-opts.Cancel:
+					case <-scraper.BrowserServiceDone():
+					}
+				}
 				return
 			}
 			WriteStatus(opts.StatusPath, "douyin", false, "登录成功，正在采集数据")
@@ -468,6 +488,32 @@ func parseRow(row rowRaw) *Video {
 
 var douyinNameRe = regexp.MustCompile(`^(?:账号名称|抖音号名称|昵称)\s*[:：]\s*(.*)$`)
 var douyinFollowerRe = regexp.MustCompile(`(?:粉丝数|粉丝)\s*[:：]?\s*` + dyNumber)
+var douyinAccountIDRe = regexp.MustCompile(`(?im)^\s*抖音号(?:\s*ID)?\s*[:：]?\s*([A-Za-z0-9._-]{2,128})\s*$`)
+
+func douyinHomeAccount(page *rod.Page) *Account {
+	for i := 0; i < 10; i++ {
+		var text strings.Builder
+		for _, frame := range listFrames(page) {
+			text.WriteString(evalText(frame, `() => document.body.innerText || ''`))
+			text.WriteByte('\n')
+		}
+		account := parseDouyinHomeAccount(text.String())
+		if account.ExternalID != nil {
+			return account
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return &Account{}
+}
+
+func parseDouyinHomeAccount(text string) *Account {
+	name, followers := parseDouyinAccount(text)
+	account := &Account{Name: name, Followers: followers}
+	if match := douyinAccountIDRe.FindStringSubmatch(text); match != nil {
+		account.ExternalID = &match[1]
+	}
+	return account
+}
 
 func parseDouyinAccount(text string) (*string, *int64) {
 	var name *string
@@ -494,10 +540,15 @@ func douyinVerificationPending(page *rod.Page) bool {
 }
 
 func waitDouyinMenu(page *rod.Page, seconds int) *rod.Page {
+	found, _ := waitDouyinMenuOrQR(page, seconds, false)
+	return found
+}
+
+func waitDouyinMenuOrQR(page *rod.Page, seconds int, stopAtQR bool) (*rod.Page, *rod.Element) {
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	for time.Now().Before(deadline) {
 		if douyinVerificationPending(page) {
-			return nil
+			return nil, nil
 		}
 		for _, fr := range listFrames(page) {
 			var has bool
@@ -505,12 +556,17 @@ func waitDouyinMenu(page *rod.Page, seconds int) *rod.Page {
 				continue
 			}
 			if u := currentURL(fr); strings.Contains(u, "//creator.douyin.com/") && douyinCreatorContent(page) {
-				return fr
+				return fr, nil
+			}
+		}
+		if stopAtQR {
+			if qr := findDouyinQR(page); qr != nil {
+				return nil, qr
 			}
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	return nil
+	return nil, nil
 }
 
 func douyinCreatorContent(page *rod.Page) bool {
@@ -595,7 +651,7 @@ func captureVerificationQR(page *rod.Page, session *PendingLogin) bool {
 	if r, err := safeElementEval(qr, qrReadyJS); err != nil || r == nil || !r.Value.Bool() {
 		return false
 	}
-	bin, err := qr.Screenshot(proto.PageCaptureScreenshotFormatPng, 0)
+	bin, err := scraper.SafeElementScreenshot(qr, proto.PageCaptureScreenshotFormatPng, 0)
 	if err != nil || len(bin) == 0 {
 		return false
 	}
@@ -686,7 +742,7 @@ func refreshDouyinQR(page *rod.Page, session *PendingLogin) error {
 	if r, err := safeElementEval(qr, qrCoveredJS); err == nil && r != nil && r.Value.Bool() {
 		return errf("二维码仍被失效遮罩覆盖")
 	}
-	bin, err := qr.Screenshot(proto.PageCaptureScreenshotFormatPng, 0)
+	bin, err := scraper.SafeElementScreenshot(qr, proto.PageCaptureScreenshotFormatPng, 0)
 	if err != nil || len(bin) == 0 {
 		return errf("登录二维码截图失败: %v", err)
 	}
@@ -814,17 +870,19 @@ type DouyinOptions struct {
 	StatusPath string
 	NoWaitScan bool
 	LoginOnly  bool
+	Cancel     <-chan struct{}
 }
 
 func douyinLoginResult() *Result {
 	return &Result{Platform: "douyin", FetchedAt: nowStr(), Videos: []*Video{}, Message: "登录成功"}
 }
 
-func pendingDouyinVerification(page *rod.Page, b *rod.Browser, opts DouyinOptions, handedOff *bool) (*Result, error) {
+func pendingDouyinVerification(page *rod.Page, b *rod.Browser, opts DouyinOptions, handedOff *bool, closeBrowser func()) (*Result, error) {
 	session := newPendingLogin("", opts.QRPath, "身份验证中，请完成验证")
+	session.SetStage(scraper.LoginStageVerification, "")
 	WriteStatus(opts.StatusPath, "douyin", true, "等待完成身份验证")
 	*handedOff = true
-	go keepDouyinLoginAlive(page, b, opts, session)
+	go keepDouyinLoginAlive(page, b, opts, session, closeBrowser)
 	if !opts.NoWaitScan {
 		<-session.Done()
 		status := session.Status("douyin", true)
@@ -856,15 +914,23 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 	if err != nil {
 		return nil, err
 	}
+	select {
+	case <-opts.Cancel:
+		return nil, errf("登录连接已断开")
+	case <-scraper.BrowserServiceDone():
+		return nil, errf("浏览器服务正在关闭")
+	default:
+	}
 	profileHasState := scraper.PrepareProfile(opts.ProfileDir)
 	b, err := launchBrowser(scraper.BrowserOptions{Headless: opts.Headless, UserDataDir: opts.ProfileDir})
 	if err != nil {
 		return nil, errf("浏览器启动失败: %v（配置目录 %s 可能被其他浏览器进程占用；可用 videoscraper cleanup 清理残留进程后重试）", err, opts.ProfileDir)
 	}
+	closeBrowser := scraper.CloseBrowserOnCancel(b, opts.Cancel)
 	handedOff := false
 	defer func() {
 		if !handedOff {
-			b.Close()
+			closeBrowser()
 		}
 	}()
 
@@ -889,32 +955,30 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 		return nil, err
 	}
 	t1 := time.Now()
-	found := waitDouyinMenu(page, 20)
-	logInfo("[douyin] 菜单就绪耗时:", time.Since(t1).Round(time.Millisecond))
-	if found == nil && !douyinVerificationPending(page) && profileHasState && findDouyinQR(page) == nil {
+	found, qr := waitDouyinMenuOrQR(page, 20, true)
+	logInfo("[douyin] 登录页面识别耗时:", time.Since(t1).Round(time.Millisecond))
+	if found == nil && qr == nil && !douyinVerificationPending(page) && profileHasState {
 		logInfo("[douyin] 首屏未检测到创作者菜单，刷新后重试一次")
 		if e := page.Timeout(45 * time.Second).Navigate(douyinHome); e == nil {
-			found = waitDouyinMenu(page, 20)
-			logInfo("[douyin] 刷新后菜单检测:", found != nil)
+			found, qr = waitDouyinMenuOrQR(page, 20, true)
+			logInfo("[douyin] 刷新后页面检测:", found != nil || qr != nil)
 		}
 	}
 	if found == nil {
 		if douyinVerificationPending(page) {
-			return pendingDouyinVerification(page, b, opts, &handedOff)
+			return pendingDouyinVerification(page, b, opts, &handedOff, closeBrowser)
 		}
-		var qr *rod.Element
-		for i := 0; i < 15; i++ {
+		for i := 0; i < 30 && qr == nil; i++ {
 			if douyinVerificationPending(page) {
-				return pendingDouyinVerification(page, b, opts, &handedOff)
+				return pendingDouyinVerification(page, b, opts, &handedOff, closeBrowser)
 			}
 			qr = findDouyinQR(page)
-			if qr != nil {
-				break
+			if qr == nil {
+				time.Sleep(300 * time.Millisecond)
 			}
-			time.Sleep(1 * time.Second)
 		}
 		if douyinVerificationPending(page) {
-			return pendingDouyinVerification(page, b, opts, &handedOff)
+			return pendingDouyinVerification(page, b, opts, &handedOff, closeBrowser)
 		}
 		if qr == nil {
 			return nil, errf("未找到创作者专属内容，无法确认已登录，且未找到可见的登录二维码；DOM 诊断: %s", douyinDiagnostic(page))
@@ -924,6 +988,9 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 		}
 		ready := false
 		for i := 0; i < 20; i++ {
+			if current := findDouyinQR(page); current != nil {
+				qr = current
+			}
 			if r, err := safeElementEval(qr, qrReadyJS); err == nil && r != nil && r.Value.Bool() {
 				ready = true
 				break
@@ -931,7 +998,7 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 			time.Sleep(500 * time.Millisecond)
 		}
 		if douyinVerificationPending(page) {
-			return pendingDouyinVerification(page, b, opts, &handedOff)
+			return pendingDouyinVerification(page, b, opts, &handedOff, closeBrowser)
 		}
 		if !ready {
 			return nil, errf("登录二维码图片未加载或画布为空，无法截图")
@@ -939,7 +1006,7 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 		if dir := filepath.Dir(opts.QRPath); dir != "" {
 			_ = os.MkdirAll(dir, 0o755)
 		}
-		bin, err := qr.Screenshot(proto.PageCaptureScreenshotFormatPng, 0)
+		bin, err := scraper.SafeElementScreenshot(qr, proto.PageCaptureScreenshotFormatPng, 0)
 		if err != nil || len(bin) == 0 {
 			return nil, errf("登录二维码截图未生成，无法等待扫码")
 		}
@@ -948,14 +1015,14 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 		}
 		if douyinVerificationPending(page) {
 			_ = os.Remove(opts.QRPath)
-			return pendingDouyinVerification(page, b, opts, &handedOff)
+			return pendingDouyinVerification(page, b, opts, &handedOff, closeBrowser)
 		}
 		if opts.NoWaitScan {
 			session := newPendingLogin(QRDataURL(bin), opts.QRPath, "登录已过期，请扫描返回的二维码（二维码在后台持续等待，最长 10 分钟）")
 			WriteStatus(opts.StatusPath, "douyin", true, "等待扫码登录")
 			logInfo("[douyin] 已返回二维码，浏览器保持运行等待扫码，最长", loginWaitDuration())
 			handedOff = true
-			go keepDouyinLoginAlive(page, b, opts, session)
+			go keepDouyinLoginAlive(page, b, opts, session, closeBrowser)
 			message := "登录已过期，请扫描返回的二维码；扫码成功后浏览器会自动保存登录状态并继续采集数据"
 			if opts.LoginOnly {
 				message = "登录已过期，请扫描返回的二维码；扫码成功后浏览器会自动保存登录状态"
@@ -969,7 +1036,7 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 		if found == nil {
 			if douyinVerificationPending(page) {
 				_ = os.Remove(opts.QRPath)
-				return pendingDouyinVerification(page, b, opts, &handedOff)
+				return pendingDouyinVerification(page, b, opts, &handedOff, closeBrowser)
 			}
 			return nil, errf("等待扫码登录超时，未确认已进入创作者首页")
 		}
@@ -981,14 +1048,29 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 	}
 	if opts.LoginOnly {
 		WriteStatus(opts.StatusPath, "douyin", false, "登录成功")
-		return douyinLoginResult(), nil
+		account := douyinHomeAccount(page)
+		if account.ExternalID == nil {
+			return nil, errf("未能从抖音首页识别抖音号ID")
+		}
+		result := douyinLoginResult()
+		result.Account = account
+		if opts.Cancel != nil {
+			handedOff = true
+			go func() {
+				select {
+				case <-opts.Cancel:
+				case <-scraper.BrowserServiceDone():
+				}
+				closeBrowser()
+			}()
+		}
+		return result, nil
 	}
 	return collectDouyin(page, b, opts)
 }
 
 func collectDouyin(page *rod.Page, b *rod.Browser, opts DouyinOptions) (*Result, error) {
-	bodyText := evalText(page, `() => document.body.innerText || ''`)
-	name, followers := parseDouyinAccount(bodyText)
+	account := douyinHomeAccount(page)
 	clicked := false
 	for _, fr := range listFrames(page) {
 		var ok bool
@@ -1025,6 +1107,6 @@ func collectDouyin(page *rod.Page, b *rod.Browser, opts DouyinOptions) (*Result,
 		logErr("保存 cookie 失败: " + e.Error())
 	}
 	WriteStatus(opts.StatusPath, "douyin", false, "抓取完成")
-	return &Result{Platform: "douyin", Account: &Account{Name: name, Followers: followers},
+	return &Result{Platform: "douyin", Account: account,
 		FetchedAt: nowStr(), VideoCount: len(videos), Videos: videos}, nil
 }

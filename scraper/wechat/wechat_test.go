@@ -12,6 +12,13 @@ import (
 	"github.com/go-rod/rod/lib/proto"
 )
 
+func TestParseWechatAccountExternalID(t *testing.T) {
+	account := parseWechatAccount("视频号 · 助手\n测试号\n视频号 Id：sph_12345\n关注者 100")
+	if account.Name == nil || *account.Name != "测试号" || account.ExternalID == nil || *account.ExternalID != "sph_12345" || account.SphID == nil || *account.SphID != "sph_12345" {
+		t.Fatalf("unexpected account: %+v", account)
+	}
+}
+
 func TestConfigAndInvalidCookie(t *testing.T) {
 	dir := t.TempDir()
 	cookie := filepath.Join(dir, "invalid.json")
