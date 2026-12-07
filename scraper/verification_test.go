@@ -216,11 +216,45 @@ func TestSelectSMSVerificationClicksLabelAfterRowMiss(t *testing.T) {
 	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
 		t.Fatal(err)
 	}
+	if err := page.Timeout(3 * time.Second).WaitLoad(); err != nil {
+		t.Fatal(err)
+	}
 	if selected, reason := SelectSMSVerificationState(page); !selected {
 		t.Fatalf("SMS label was not clicked after row miss: %s", reason)
 	}
 	if got := EvalText(page, `() => String(!!window.labelClicked)`); got != "true" {
 		t.Fatalf("label click was not dispatched: %s", got)
+	}
+}
+
+func TestSelectSMSVerificationClicksArrowAfterRowAndLabelMiss(t *testing.T) {
+	if FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := LaunchBrowser(BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<h2>身份验证</h2><div>手机刷脸验证</div>` +
+		`<div style="width:350px;height:64px;display:flex;align-items:center;justify-content:space-between">` +
+		`<span>接收短信验证码</span><span style="width:30px;height:30px" onclick="window.arrowClicked=true;document.body.innerHTML='<h2>身份验证</h2><p>验证码已发送至 138****1234</p><input placeholder=短信验证码>'">›</span></div>` +
+		`<div onclick="window.otherClicked=true">发送短信验证</div>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Timeout(3 * time.Second).WaitLoad(); err != nil {
+		t.Fatal(err)
+	}
+	if selected, reason := SelectSMSVerificationState(page); !selected {
+		t.Fatalf("SMS arrow was not clicked after row and label miss: %s", reason)
+	}
+	if got := EvalText(page, `() => JSON.stringify([!!window.arrowClicked,!!window.otherClicked])`); got != "[true,false]" {
+		t.Fatalf("wrong verification option clicked: %s", got)
 	}
 }
 

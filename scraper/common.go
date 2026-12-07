@@ -486,14 +486,51 @@ const selectedSMSLabelJS = `() => {
   return null;
 }`
 
+const selectedSMSArrowJS = `() => {
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++) {
+    const target = roots[i].querySelector('[data-mpk-sms-choice]');
+    const label = roots[i].querySelector('[data-mpk-sms-label]');
+    if (target && label) {
+      const r = target.getBoundingClientRect();
+      if (r.width < label.getBoundingClientRect().width + 50) return null;
+      const hit = roots[i].elementFromPoint(r.right - Math.min(20, r.width / 8), r.top + r.height / 2);
+      if (!hit || hit === target || !target.contains(hit)) return null;
+      const arrow = hit.closest('button, a, [role="button"], [onclick]');
+      if (!arrow || arrow === target || !target.contains(arrow) || arrow.contains(label)) return null;
+      arrow.setAttribute('data-mpk-sms-arrow', '');
+      return arrow;
+    }
+    for (const e of roots[i].querySelectorAll('*')) if (e.shadowRoot) roots.push(e.shadowRoot);
+  }
+  return null;
+}`
+
+const smsChoiceClickWatchJS = `() => {
+  if (window.__mpkSMSClickWatch) return true;
+  window.__mpkSMSClickWatch = [];
+  document.addEventListener('click', e => {
+    window.__mpkSMSClickWatch.push({trusted: e.isTrusted, tag: e.target?.tagName?.toLowerCase() || '',
+      choice: !!e.target?.closest?.('[data-mpk-sms-choice]'), x: Math.round(e.clientX), y: Math.round(e.clientY)});
+    if (window.__mpkSMSClickWatch.length > 6) window.__mpkSMSClickWatch.shift();
+  }, true);
+  return true;
+}`
+
 const smsChoiceClickDetailsJS = `() => {
-  const e = document.querySelector('[data-mpk-sms-choice]');
+  const roots = [document];
+  let e = null;
+  for (let i = 0; i < roots.length && !e; i++) {
+    e = roots[i].querySelector('[data-mpk-sms-choice]');
+    for (const node of roots[i].querySelectorAll('*')) if (node.shadowRoot) roots.push(node.shadowRoot);
+  }
   const r = e?.getBoundingClientRect();
   const x = r ? Math.round(r.left + r.width / 2) : 0;
   const y = r ? Math.round(r.top + r.height / 2) : 0;
   const hit = r ? document.elementFromPoint(x, y) : null;
   return {width: innerWidth, height: innerHeight, scrollY: Math.round(scrollY), x, y,
-    hit: hit ? hit.tagName.toLowerCase() : 'none', hitChoice: !!(e && hit && (e === hit || e.contains(hit)))};
+    hit: hit ? hit.tagName.toLowerCase() : 'none', hitChoice: !!(e && hit && (e === hit || e.contains(hit))),
+    clicks: window.__mpkSMSClickWatch || []};
 }`
 
 // SMSVerificationChoiceVisible reports whether the identity-verification method page is still shown.
@@ -532,6 +569,8 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 		}
 		if EvalJSON(fr, selectSMSVerificationJS, &res) {
 			if res.Found {
+				var watching bool
+				EvalJSON(fr, smsChoiceClickWatchJS, &watching)
 				option, err := fr.Timeout(3 * time.Second).ElementByJS(&rod.EvalOptions{JS: selectedSMSOptionJS})
 				if err != nil {
 					reason = "短信验证选项已消失: " + err.Error()
@@ -546,7 +585,14 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 				}
 				if SMSVerificationChoiceVisible(page) {
 					if label, err := fr.Timeout(3 * time.Second).ElementByJS(&rod.EvalOptions{JS: selectedSMSLabelJS}); err == nil {
-						if err := label.Timeout(3*time.Second).Click(proto.InputMouseButtonLeft, 1); err == nil && waitForSMSVerification(page, 4*time.Second) {
+						if err := label.Timeout(3*time.Second).Click(proto.InputMouseButtonLeft, 1); err == nil && waitForSMSVerification(page, 2*time.Second) {
+							return true, ""
+						}
+					}
+				}
+				if SMSVerificationChoiceVisible(page) {
+					if arrow, err := fr.Timeout(3 * time.Second).ElementByJS(&rod.EvalOptions{JS: selectedSMSArrowJS}); err == nil {
+						if err := arrow.Timeout(3*time.Second).Click(proto.InputMouseButtonLeft, 1); err == nil && waitForSMSVerification(page, 2*time.Second) {
 							return true, ""
 						}
 					}
@@ -559,9 +605,17 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 					Y         int    `json:"y"`
 					Hit       string `json:"hit"`
 					HitChoice bool   `json:"hitChoice"`
+					Clicks    []struct {
+						Trusted bool   `json:"trusted"`
+						Tag     string `json:"tag"`
+						Choice  bool   `json:"choice"`
+						X       int    `json:"x"`
+						Y       int    `json:"y"`
+					} `json:"clicks"`
 				}
 				EvalJSON(fr, smsChoiceClickDetailsJS, &details)
-				reason = fmt.Sprintf("已点击接收短信验证码，但未进入短信验证页（视口 %dx%d、滚动 %d、选项中心 %d,%d、命中 %s、命中选项 %t）", details.Width, details.Height, details.ScrollY, details.X, details.Y, details.Hit, details.HitChoice)
+				clicks, _ := json.Marshal(details.Clicks)
+				reason = fmt.Sprintf("已点击接收短信验证码，但未进入短信验证页（视口 %dx%d、滚动 %d、选项中心 %d,%d、命中 %s、命中选项 %t、点击事件 %s）", details.Width, details.Height, details.ScrollY, details.X, details.Y, details.Hit, details.HitChoice, clicks)
 				continue
 			}
 			if res.Reason != "" {
