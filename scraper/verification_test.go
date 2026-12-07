@@ -86,7 +86,7 @@ func TestSelectSMSVerification(t *testing.T) {
 		t.Fatal("clicked without the SMS reception option")
 	}
 	load(choice)
-	if selected, reason := SelectSMSVerificationState(page); selected || reason == "" {
+	if selected, reason := SelectSMSVerificationState(page); selected || !strings.Contains(reason, `"trusted":true`) || !strings.Contains(reason, `"choice":true`) {
 		t.Fatalf("unchanged choice was reported selected: %v, %q", selected, reason)
 	}
 	if got := EvalText(page, `() => JSON.stringify([window.attempts,window.face||0,window.send||0])`); got != `[2,0,0]` {
@@ -255,6 +255,37 @@ func TestSelectSMSVerificationClicksArrowAfterRowAndLabelMiss(t *testing.T) {
 	}
 	if got := EvalText(page, `() => JSON.stringify([!!window.arrowClicked,!!window.otherClicked])`); got != "[true,false]" {
 		t.Fatalf("wrong verification option clicked: %s", got)
+	}
+}
+
+func TestSelectSMSVerificationCreatorCenterRow(t *testing.T) {
+	if FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := LaunchBrowser(BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<div id="uc-second-verify"><article><div>身份验证</div><div class="list-AKRdS7">` +
+		`<div class="uc_verification_component_list_item-ZI1VMT" onclick="window.face=true"><div>手机刷脸验证</div></div>` +
+		`<div class="uc_verification_component_list_item-ZI1VMT" onclick="window.sms=true;document.querySelector('#uc-second-verify').innerHTML='<h2>身份验证</h2><p>验证码已发送至 138****1234</p><input placeholder=短信验证码>'"><div class="prefix-GMikj4">□</div><div class="content-ugDhRS"><div class="uc_verification_component_typography-IDQpSA">接收短信验证码</div></div><div><svg width="12" height="12"></svg></div></div>` +
+		`<div class="uc_verification_component_list_item-ZI1VMT" onclick="window.password=true"><div>验证登录密码</div></div></div></article></div>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Timeout(3 * time.Second).WaitLoad(); err != nil {
+		t.Fatal(err)
+	}
+	if selected, reason := SelectSMSVerificationState(page); !selected {
+		t.Fatalf("creator center SMS row was not selected: %s", reason)
+	}
+	if got := EvalText(page, `() => JSON.stringify([!!window.sms,!!window.face,!!window.password])`); got != "[true,false,false]" {
+		t.Fatalf("wrong creator center row clicked: %s", got)
 	}
 }
 

@@ -448,8 +448,9 @@ const selectSMSVerificationJS = `() => {` + smsChoiceContextJS + `
   const label = e => norm(e.innerText || text(e));
   const leaf = elements.find(e => smsLabels.includes(label(e)) && ![...e.children].some(child => visible(child) && smsLabels.includes(label(child))));
   if (!leaf) return {found: false, reason: '未找到可操作的短信验证选项'};
-  let target = leaf;
-  for (let p = leaf.parentElement; p; p = p.parentElement) {
+  const verificationRow = leaf.closest('[class*="uc_verification_component_list_item"]');
+  let target = verificationRow && visible(verificationRow) && !otherLabels.some(label => text(verificationRow).includes(label)) ? verificationRow : leaf;
+  if (target === leaf) for (let p = leaf.parentElement; p; p = p.parentElement) {
     const content = text(p);
     if (titles.some(label => content.includes(label)) || otherLabels.some(label => content.includes(label))) break;
     target = p;
@@ -507,15 +508,17 @@ const selectedSMSArrowJS = `() => {
 }`
 
 const smsChoiceClickWatchJS = `() => {
-  if (window.__mpkSMSClickWatch) return true;
-  window.__mpkSMSClickWatch = [];
+  if (document.__mpkSMSClickWatch) return true;
+  document.__mpkSMSClickWatch = [];
   document.addEventListener('click', e => {
-    window.__mpkSMSClickWatch.push({trusted: e.isTrusted, tag: e.target?.tagName?.toLowerCase() || '',
+    document.__mpkSMSClickWatch.push({trusted: e.isTrusted, tag: e.target?.tagName?.toLowerCase() || '',
       choice: !!e.target?.closest?.('[data-mpk-sms-choice]'), x: Math.round(e.clientX), y: Math.round(e.clientY)});
-    if (window.__mpkSMSClickWatch.length > 6) window.__mpkSMSClickWatch.shift();
+    if (document.__mpkSMSClickWatch.length > 6) document.__mpkSMSClickWatch.shift();
   }, true);
   return true;
 }`
+
+const smsChoiceClickEventsJS = `() => document.__mpkSMSClickWatch || []`
 
 const smsChoiceClickDetailsJS = `() => {
   const roots = [document];
@@ -530,7 +533,7 @@ const smsChoiceClickDetailsJS = `() => {
   const hit = r ? document.elementFromPoint(x, y) : null;
   return {width: innerWidth, height: innerHeight, scrollY: Math.round(scrollY), x, y,
     hit: hit ? hit.tagName.toLowerCase() : 'none', hitChoice: !!(e && hit && (e === hit || e.contains(hit))),
-    clicks: window.__mpkSMSClickWatch || []};
+    clicks: document.__mpkSMSClickWatch || []};
 }`
 
 // SMSVerificationChoiceVisible reports whether the identity-verification method page is still shown.
@@ -571,6 +574,14 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 			if res.Found {
 				var watching bool
 				EvalJSON(fr, smsChoiceClickWatchJS, &watching)
+				clickEvents := make([]json.RawMessage, 0, 4)
+				recordClicks := func() {
+					var events []json.RawMessage
+					if EvalJSON(fr, smsChoiceClickEventsJS, &events) && len(events) > 0 {
+						clickEvents = append(clickEvents, events...)
+						EvalJSON(fr, `() => { document.__mpkSMSClickWatch = []; return true }`, &watching)
+					}
+				}
 				option, err := fr.Timeout(3 * time.Second).ElementByJS(&rod.EvalOptions{JS: selectedSMSOptionJS})
 				if err != nil {
 					reason = "短信验证选项已消失: " + err.Error()
@@ -580,20 +591,32 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 					reason = "点击短信验证选项失败: " + err.Error()
 					continue
 				}
+				recordClicks()
+				if len(clickEvents) == 0 && SMSVerificationChoiceVisible(page) {
+					if err := option.Timeout(3 * time.Second).Tap(); err == nil {
+						recordClicks()
+					}
+				}
 				if waitForSMSVerification(page, 4*time.Second) {
 					return true, ""
 				}
 				if SMSVerificationChoiceVisible(page) {
 					if label, err := fr.Timeout(3 * time.Second).ElementByJS(&rod.EvalOptions{JS: selectedSMSLabelJS}); err == nil {
-						if err := label.Timeout(3*time.Second).Click(proto.InputMouseButtonLeft, 1); err == nil && waitForSMSVerification(page, 2*time.Second) {
-							return true, ""
+						if err := label.Timeout(3*time.Second).Click(proto.InputMouseButtonLeft, 1); err == nil {
+							recordClicks()
+							if waitForSMSVerification(page, 2*time.Second) {
+								return true, ""
+							}
 						}
 					}
 				}
 				if SMSVerificationChoiceVisible(page) {
 					if arrow, err := fr.Timeout(3 * time.Second).ElementByJS(&rod.EvalOptions{JS: selectedSMSArrowJS}); err == nil {
-						if err := arrow.Timeout(3*time.Second).Click(proto.InputMouseButtonLeft, 1); err == nil && waitForSMSVerification(page, 2*time.Second) {
-							return true, ""
+						if err := arrow.Timeout(3*time.Second).Click(proto.InputMouseButtonLeft, 1); err == nil {
+							recordClicks()
+							if waitForSMSVerification(page, 2*time.Second) {
+								return true, ""
+							}
 						}
 					}
 				}
@@ -614,7 +637,7 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 					} `json:"clicks"`
 				}
 				EvalJSON(fr, smsChoiceClickDetailsJS, &details)
-				clicks, _ := json.Marshal(details.Clicks)
+				clicks, _ := json.Marshal(clickEvents)
 				reason = fmt.Sprintf("已点击接收短信验证码，但未进入短信验证页（视口 %dx%d、滚动 %d、选项中心 %d,%d、命中 %s、命中选项 %t、点击事件 %s）", details.Width, details.Height, details.ScrollY, details.X, details.Y, details.Hit, details.HitChoice, clicks)
 				continue
 			}
