@@ -1,8 +1,11 @@
 package scraper
 
 import (
+	"bytes"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -10,6 +13,35 @@ import (
 
 	"github.com/go-rod/rod/lib/proto"
 )
+
+func TestSaveVerificationFailureScreenshot(t *testing.T) {
+	if FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := LaunchBrowser(BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape("<h2>身份验证</h2>")); err != nil {
+		t.Fatal(err)
+	}
+	path, err := SaveVerificationFailureScreenshot(page, filepath.Join(t.TempDir(), "status.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(bin, []byte("\x89PNG\r\n\x1a\n")) {
+		t.Fatal("verification screenshot is not a PNG")
+	}
+}
 
 func TestSelectSMSVerification(t *testing.T) {
 	if FindChrome() == "" {
@@ -72,7 +104,7 @@ func TestSelectSMSVerification(t *testing.T) {
 		t.Fatal("did not select choice on a new page")
 	}
 	load(`<h2>身份验证</h2><div id="host"></div>`)
-	if _, err := page.Eval(`() => { const root = document.getElementById('host').attachShadow({mode:'open'}); root.innerHTML = '<div>手机刷脸验证</div><div onclick="this.getRootNode().host.remove()"><span>接收短信验证码</span></div><div onclick="window.send=true">发送短信验证</div>'; }`); err != nil {
+	if _, err := page.Eval(`() => { const root = document.getElementById('host').attachShadow({mode:'open'}); root.innerHTML = '<div>手机刷脸验证</div><div onclick="this.getRootNode().host.outerHTML=\'<p>验证码已发送至 138****1234</p><input placeholder=短信验证码>\'"><span>接收短信验证码</span></div><div onclick="window.send=true">发送短信验证</div>'; }`); err != nil {
 		t.Fatal(err)
 	}
 	if selected, reason := SelectSMSVerificationState(page); !selected {
@@ -81,7 +113,7 @@ func TestSelectSMSVerification(t *testing.T) {
 	if got := EvalText(page, `() => String(!!window.send)`); got != "false" {
 		t.Fatal("shadow choice clicked the third option")
 	}
-	load(`<iframe srcdoc="<h2>身份验证</h2><div>手机刷脸验证</div><div onclick=&quot;parent.document.querySelector('iframe').style.display='none'&quot;><span>接收短信验证码</span></div><div>验证登录密码</div>"></iframe>`)
+	load(`<iframe srcdoc="<h2>身份验证</h2><div>手机刷脸验证</div><div onclick=&quot;parent.document.querySelector('iframe').style.display='none';parent.document.body.insertAdjacentHTML('beforeend','<p>验证码已发送至 138****1234</p><input placeholder=短信验证码>')&quot;><span>接收短信验证码</span></div><div>验证登录密码</div>"></iframe>`)
 	frameElement, err := page.Timeout(3 * time.Second).Element("iframe")
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +247,7 @@ func TestSelectSMSVerificationAlternateCopy(t *testing.T) {
 		{"双重校验", "验证登录密码", "接收验证码"},
 	} {
 		t.Run(tc.title+tc.sms, func(t *testing.T) {
-			html := `<main id="choice"><h2>` + tc.title + `</h2><div onclick="window.face=true">` + tc.face + `</div><div onclick="document.getElementById('choice').replaceWith(document.createElement('input'))"><span>` + tc.sms + `</span></div></main>`
+			html := `<main id="choice"><h2>` + tc.title + `</h2><div onclick="window.face=true">` + tc.face + `</div><div onclick="this.closest('main').outerHTML='<h2>身份验证</h2><p>验证码已发送至 138****1234</p><input placeholder=短信验证码>'"><span>` + tc.sms + `</span></div></main>`
 			if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
 				t.Fatal(err)
 			}
@@ -253,7 +285,7 @@ func TestSMSChoiceScreenshotLayout(t *testing.T) {
 			// The option labels are nested differently, as on the identity-verification dialog.
 			html := `<main id="choice"><header><h2>身份验证</h2></header><section class="options">` +
 				`<div class="row" onclick="window.face=(window.face||0)+1"><span><b>手机刷脸验证</b></span></div>` +
-				`<div class="row" onclick="window.sms=(window.sms||0)+1; if(window.advance) document.getElementById('choice').replaceWith(document.createElement('input'))"><div><span>接收短信验证码</span></div></div>` +
+				`<div class="row" onclick="window.sms=(window.sms||0)+1; if(window.advance) document.getElementById('choice').outerHTML='<h2>身份验证</h2><p>验证码已发送至 138****1234</p><input placeholder=短信验证码>'"><div><span>接收短信验证码</span></div></div>` +
 				`<div class="row" onclick="window.third=(window.third||0)+1"><span>` + third + `</span></div></section></main>`
 			load := func() {
 				t.Helper()

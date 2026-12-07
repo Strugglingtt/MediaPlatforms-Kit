@@ -835,6 +835,12 @@ func keepWechatLoginAlive(page *rod.Page, b *rod.Browser, opts WechatOptions, se
 					err = scraper.ApplyVerification(page, cmd)
 				}
 				if err != nil {
+					if path, screenshotErr := scraper.SaveVerificationFailureScreenshot(page, opts.StatusPath); screenshotErr == nil {
+						logInfo("[wechat] 验证失败页面截图:", path)
+						err = errF("%v；验证页面截图: %s", err, path)
+					} else {
+						logErr("[wechat] 保存验证失败截图失败:", screenshotErr)
+					}
 					logErr("[wechat] 验证码操作失败:", err)
 				}
 				session.CompleteVerification(cmd, err)

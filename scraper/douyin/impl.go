@@ -271,6 +271,16 @@ func autoSelectDouyinSMS(page *rod.Page, verification *scraper.LoginVerification
 	return nil
 }
 
+func douyinVerificationFailure(page *rod.Page, statusPath string, cause error) error {
+	path, err := scraper.SaveVerificationFailureScreenshot(page, statusPath)
+	if err != nil {
+		logErr("[douyin] 保存验证失败截图失败:", err)
+		return cause
+	}
+	logInfo("[douyin] 验证失败页面截图:", path)
+	return errf("%v；验证页面截图: %s", cause, path)
+}
+
 func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, session *PendingLogin, closeBrowser func()) {
 	defer session.Finish()
 	defer closeBrowser()
@@ -303,6 +313,7 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 				cmd := scraper.VerificationCommand{VerificationID: verification.ID, Action: "select_sms"}
 				err := autoSelectDouyinSMS(page, verification)
 				if err != nil {
+					err = douyinVerificationFailure(page, opts.StatusPath, err)
 					logErr("[douyin] 自动选择短信验证失败:", err)
 					autoChoiceAttempted = ""
 					autoChoiceRetryAt = time.Now().Add(3 * time.Second)
@@ -328,6 +339,7 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 					err = scraper.ApplyVerification(page, cmd)
 				}
 				if err != nil {
+					err = douyinVerificationFailure(page, opts.StatusPath, err)
 					logErr("[douyin] 验证码操作失败:", err)
 				}
 				session.CompleteVerification(cmd, err)

@@ -519,13 +519,16 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 					reason = "点击短信验证选项失败: " + err.Error()
 					continue
 				}
-				deadline := time.Now().Add(3 * time.Second)
+				deadline := time.Now().Add(8 * time.Second)
 				for {
-					if !SMSVerificationChoiceVisible(page) {
+					if verification := DetectPhoneVerification(page, "douyin"); verification != nil && verification.Method == "sms" {
 						return true, ""
 					}
 					if !time.Now().Before(deadline) {
-						return false, "已点击接收短信验证码，但身份验证选择页未切换"
+						if SMSVerificationChoiceVisible(page) {
+							return false, "已点击接收短信验证码，但身份验证选择页未切换"
+						}
+						return false, "已点击接收短信验证码，但未识别到短信验证页"
 					}
 					time.Sleep(100 * time.Millisecond)
 				}
@@ -1132,6 +1135,10 @@ func closeOnCancel(cancel <-chan struct{}, cleanup func()) func() {
 
 func launchBrowserOnce(opts browserOptions) (*rod.Browser, error) {
 	l := launcher.New().Headless(opts.Headless).Leakless(false)
+	l = l.Set("window-size", "1600,900")
+	if !opts.Headless {
+		l = l.Set("start-maximized")
+	}
 	if opts.Bin != "" {
 		l = l.Bin(opts.Bin)
 	} else if bin := FindChrome(); bin != "" {
@@ -1259,6 +1266,28 @@ func SafeElementScreenshot(el *rod.Element, format proto.PageCaptureScreenshotFo
 		return nil, errf("截图元素为空")
 	}
 	return el.Screenshot(format, quality)
+}
+func SaveVerificationFailureScreenshot(page *rod.Page, statusPath string) (path string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			path, err = "", errf("验证页面截图失败: %v", r)
+		}
+	}()
+	if page == nil || statusPath == "" {
+		return "", errf("验证页面或状态路径为空")
+	}
+	bin, err := page.Timeout(8*time.Second).Screenshot(true, &proto.PageCaptureScreenshot{Format: proto.PageCaptureScreenshotFormatPng})
+	if err != nil {
+		return "", err
+	}
+	if len(bin) == 0 {
+		return "", errf("验证页面截图为空")
+	}
+	path = filepath.Join(filepath.Dir(statusPath), "verification-error.png")
+	if err := os.WriteFile(path, bin, 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 func evalText(p *rod.Page, js string) string {
 	var s string
