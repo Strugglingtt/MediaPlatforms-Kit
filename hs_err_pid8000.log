@@ -1,0 +1,264 @@
+#
+# There is insufficient memory for the Java Runtime Environment to continue.
+# Native memory allocation (mmap) failed to map 532676608 bytes. Error detail: G1 virtual space
+# Possible reasons:
+#   The system is out of physical RAM or swap space
+#   This process is running with CompressedOops enabled, and the Java Heap may be blocking the growth of the native heap
+# Possible solutions:
+#   Reduce memory load on the system
+#   Increase physical memory or swap space
+#   Check if swap backing store is full
+#   Decrease Java heap size (-Xmx/-Xms)
+#   Decrease number of Java threads
+#   Decrease Java thread stack sizes (-Xss)
+#   Set larger code cache with -XX:ReservedCodeCacheSize=
+#   JVM is running with Zero Based Compressed Oops mode in which the Java heap is
+#     placed in the first 32GB address space. The Java Heap base address is the
+#     maximum limit for the native heap growth. Please use -XX:HeapBaseMinAddress
+#     to set the Java Heap base and to place the Java Heap above 32GB virtual address.
+# This output file may be truncated or incomplete.
+#
+#  Out of Memory Error (os_windows.cpp:3926), pid=8000, tid=8028
+#
+# JRE version:  (21.0.10+1) (build )
+# Java VM: OpenJDK 64-Bit Server VM (21.0.10+1-b1163.108, mixed mode, sharing, tiered, compressed oops, compressed class ptrs, g1 gc, windows-amd64)
+# No core dump will be written. Minidumps are not enabled by default on client versions of Windows
+#
+
+---------------  S U M M A R Y ------------
+
+Command Line: git4idea.http.GitAskPassApp Username for 'https://github.com': 
+
+Host: 12th Gen Intel(R) Core(TM) i5-12400, 12 cores, 31G,  Windows 11 , 64 bit Build 26100 (10.0.26100.6725)
+Time: Wed Dec  2 10:49:34 2026 elapsed time: 1.374724 seconds (0d 0h 0m 1s)
+
+---------------  T H R E A D  ---------------
+
+Current thread (0x000002250641f930):  JavaThread "Unknown thread" [_thread_in_vm, id=8028, stack(0x0000006f89100000,0x0000006f89200000) (1024K)]
+
+Stack: [0x0000006f89100000,0x0000006f89200000]
+Native frames: (J=compiled Java code, j=interpreted, Vv=VM code, C=native code)
+V  [jvm.dll+0x6ecf49]
+V  [jvm.dll+0x8cbe73]
+V  [jvm.dll+0x8ce49e]
+V  [jvm.dll+0x8ceb83]
+V  [jvm.dll+0x28b776]
+V  [jvm.dll+0x6e9725]
+V  [jvm.dll+0x6dcdba]
+V  [jvm.dll+0x3671cb]
+V  [jvm.dll+0x36edb6]
+V  [jvm.dll+0x3c1436]
+V  [jvm.dll+0x3c1708]
+V  [jvm.dll+0x33997c]
+V  [jvm.dll+0x33a66b]
+V  [jvm.dll+0x894719]
+V  [jvm.dll+0x3ce608]
+V  [jvm.dll+0x87d658]
+V  [jvm.dll+0x46322e]
+V  [jvm.dll+0x464f11]
+C  [jli.dll+0x52ab]
+C  [ucrtbase.dll+0x37b0]
+C  [KERNEL32.DLL+0x2e8d7]
+C  [ntdll.dll+0x8c53c]
+
+
+---------------  P R O C E S S  ---------------
+
+Threads class SMR info:
+_java_thread_list=0x00007ffb94a452c8, length=0, elements={
+}
+
+Java Threads: ( => current thread )
+Total: 0
+
+Other Threads:
+  0x00000225064c0910 WorkerThread "GC Thread#0"                     [id=27248, stack(0x0000006f89200000,0x0000006f89300000) (1024K)]
+  0x00000225064d2710 ConcurrentGCThread "G1 Main Marker"            [id=11496, stack(0x0000006f89300000,0x0000006f89400000) (1024K)]
+  0x00000225064d40b0 WorkerThread "G1 Conc#0"                       [id=4032, stack(0x0000006f89400000,0x0000006f89500000) (1024K)]
+
+[error occurred during error reporting (printing all threads), id 0xc0000005, EXCEPTION_ACCESS_VIOLATION (0xc0000005) at pc=0x00007ffb9412c9d7]
+VM state: not at safepoint (not fully initialized)
+
+VM Mutex/Monitor currently owned by a thread:  ([mutex/lock_event])
+[0x00007ffb94ab9e20] Heap_lock - owner thread: 0x000002250641f930
+
+Heap address: 0x0000000604000000, size: 8128 MB, Compressed Oops mode: Zero based, Oop shift amount: 3
+
+CDS archive(s) mapped at: [0x0000000000000000-0x0000000000000000-0x0000000000000000), size 0, SharedBaseAddress: 0x0000000800000000, ArchiveRelocationMode: 1.
+Narrow klass base: 0x0000000000000000, Narrow klass shift: 0, Narrow klass range: 0x0
+
+GC Precious Log:
+ CardTable entry size: 512
+ Card Set container configuration: InlinePtr #cards 4 size 8 Array Of Cards #cards 32 size 80 Howl #buckets 8 coarsen threshold 7372 Howl Bitmap #cards 1024 size 144 coarsen threshold 921 Card regions per heap region 1 cards per card region 8192
+
+Heap:
+ garbage-first heap   total 0K, used 0K [0x0000000604000000, 0x0000000800000000)
+  region size 4096K, 0 young (0K), 0 survivors (0K)
+ Metaspace       used 0K, committed 0K, reserved 0K
+  class space    used 0K, committed 0K, reserved 0K
+
+Heap Regions: E=young(eden), S=young(survivor), O=old, HS=humongous(starts), HC=humongous(continues), CS=collection set, F=free, TAMS=top-at-mark-start, PB=parsable bottom
+
+Card table byte_map: [0x000002251b100000,0x000002251c0e0000] _byte_map_base: 0x00000225180e0000
+
+Marking Bits: (CMBitMap*) 0x00000225064c2030
+ Bits: [0x000002251c0e0000, 0x0000022523fe0000)
+
+GC Heap History (0 events):
+No events
+
+Dll operation events (1 events):
+Event: 0.015 Loaded shared library D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\java.dll
+
+Deoptimization events (0 events):
+No events
+
+Classes loaded (0 events):
+No events
+
+Classes unloaded (0 events):
+No events
+
+Classes redefined (0 events):
+No events
+
+Internal exceptions (0 events):
+No events
+
+ZGC Phase Switch (0 events):
+No events
+
+VM Operations (0 events):
+No events
+
+Memory protections (0 events):
+No events
+
+Nmethod flushes (0 events):
+No events
+
+Events (0 events):
+No events
+
+
+Dynamic libraries:
+0x00007ff7a84e0000 - 0x00007ff7a84ea000 	D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\java.exe
+0x00007ffc51680000 - 0x00007ffc518e8000 	C:\Windows\SYSTEM32\ntdll.dll
+0x00007ffc50850000 - 0x00007ffc50919000 	C:\Windows\System32\KERNEL32.DLL
+0x00007ffc4efc0000 - 0x00007ffc4f3b2000 	C:\Windows\System32\KERNELBASE.dll
+0x00007ffc4e8c0000 - 0x00007ffc4ea0b000 	C:\Windows\System32\ucrtbase.dll
+0x00007ffc351d0000 - 0x00007ffc351e8000 	D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\jli.dll
+0x00007ffc35dd0000 - 0x00007ffc35deb000 	D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\VCRUNTIME140.dll
+0x00007ffc51140000 - 0x00007ffc51305000 	C:\Windows\System32\USER32.dll
+0x00007ffc308b0000 - 0x00007ffc30b43000 	C:\Windows\WinSxS\amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.26100.6899_none_3e0efeeae32e88c1\COMCTL32.dll
+0x00007ffc4ed00000 - 0x00007ffc4ed27000 	C:\Windows\System32\win32u.dll
+0x00007ffc51400000 - 0x00007ffc5142b000 	C:\Windows\System32\GDI32.dll
+0x00007ffc4fbb0000 - 0x00007ffc4fc59000 	C:\Windows\System32\msvcrt.dll
+0x00007ffc4edd0000 - 0x00007ffc4eefd000 	C:\Windows\System32\gdi32full.dll
+0x00007ffc4e810000 - 0x00007ffc4e8b3000 	C:\Windows\System32\msvcp_win.dll
+0x00007ffc514f0000 - 0x00007ffc5151f000 	C:\Windows\System32\IMM32.DLL
+0x00007ffc4c410000 - 0x00007ffc4c41c000 	D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\vcruntime140_1.dll
+0x00007ffc18680000 - 0x00007ffc1870d000 	D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\msvcp140.dll
+0x00007ffb93de0000 - 0x00007ffb94bad000 	D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\server\jvm.dll
+0x00007ffc51430000 - 0x00007ffc514e4000 	C:\Windows\System32\ADVAPI32.dll
+0x00007ffc50f90000 - 0x00007ffc51036000 	C:\Windows\System32\sechost.dll
+0x00007ffc506b0000 - 0x00007ffc507c8000 	C:\Windows\System32\RPCRT4.dll
+0x00007ffc4f510000 - 0x00007ffc4f584000 	C:\Windows\System32\WS2_32.dll
+0x00007ffc4e4d0000 - 0x00007ffc4e52e000 	C:\Windows\SYSTEM32\POWRPROF.dll
+0x00007ffc47e10000 - 0x00007ffc47e1b000 	C:\Windows\SYSTEM32\VERSION.dll
+0x00007ffc408a0000 - 0x00007ffc408d5000 	C:\Windows\SYSTEM32\WINMM.dll
+0x00007ffc4e4b0000 - 0x00007ffc4e4c4000 	C:\Windows\SYSTEM32\UMPDC.dll
+0x00007ffc4d5a0000 - 0x00007ffc4d5bb000 	C:\Windows\SYSTEM32\kernel.appcore.dll
+0x00007ffc49310000 - 0x00007ffc4931a000 	D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\jimage.dll
+0x00007ffc4be00000 - 0x00007ffc4c042000 	C:\Windows\SYSTEM32\DBGHELP.DLL
+0x00007ffc4f590000 - 0x00007ffc4f90b000 	C:\Windows\System32\combase.dll
+0x00007ffc51320000 - 0x00007ffc513f7000 	C:\Windows\System32\OLEAUT32.dll
+0x00007ffc2c7c0000 - 0x00007ffc2c7fc000 	C:\Windows\SYSTEM32\dbgcore.DLL
+0x00007ffc4ed30000 - 0x00007ffc4edc8000 	C:\Windows\System32\bcryptPrimitives.dll
+0x00007ffc35160000 - 0x00007ffc35180000 	D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\java.dll
+
+JVMTI agents: none
+
+dbghelp: loaded successfully - version: 4.0.5 - missing functions: none
+symbol engine: initialized successfully - sym options: 0x614 - pdb path: .;D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin;C:\Windows\SYSTEM32;C:\Windows\WinSxS\amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.26100.6899_none_3e0efeeae32e88c1;D:\CodeSofware\goland\GoLand 2025.3.3\jbr\bin\server
+
+VM Arguments:
+java_command: git4idea.http.GitAskPassApp Username for 'https://github.com': 
+java_class_path (initial): D:/CodeSofware/goland/GoLand 2025.3.3/plugins/vcs-git/lib/git4idea-rt.jar;D:/CodeSofware/goland/GoLand 2025.3.3/lib/externalProcess-rt.jar
+Launcher Type: SUN_STANDARD
+
+[Global flags]
+     intx CICompilerCount                          = 4                                         {product} {ergonomic}
+     uint ConcGCThreads                            = 3                                         {product} {ergonomic}
+     uint G1ConcRefinementThreads                  = 10                                        {product} {ergonomic}
+   size_t G1HeapRegionSize                         = 4194304                                   {product} {ergonomic}
+    uintx GCDrainStackTargetSize                   = 64                                        {product} {ergonomic}
+   size_t InitialHeapSize                          = 532676608                                 {product} {ergonomic}
+   size_t MarkStackSize                            = 4194304                                   {product} {ergonomic}
+   size_t MaxHeapSize                              = 8522825728                                {product} {ergonomic}
+   size_t MinHeapDeltaBytes                        = 4194304                                   {product} {ergonomic}
+   size_t MinHeapSize                              = 8388608                                   {product} {ergonomic}
+    uintx NonNMethodCodeHeapSize                   = 5839372                                {pd product} {ergonomic}
+    uintx NonProfiledCodeHeapSize                  = 122909434                              {pd product} {ergonomic}
+    uintx ProfiledCodeHeapSize                     = 122909434                              {pd product} {ergonomic}
+    uintx ReservedCodeCacheSize                    = 251658240                              {pd product} {ergonomic}
+     bool SegmentedCodeCache                       = true                                      {product} {ergonomic}
+   size_t SoftMaxHeapSize                          = 8522825728                             {manageable} {ergonomic}
+     bool UseCompressedOops                        = true                           {product lp64_product} {ergonomic}
+     bool UseG1GC                                  = true                                      {product} {ergonomic}
+     bool UseLargePagesIndividualAllocation        = false                                  {pd product} {ergonomic}
+
+Logging:
+Log output configuration:
+ #0: stdout all=warning uptime,level,tags foldmultilines=false
+ #1: stderr all=off uptime,level,tags foldmultilines=false
+
+Release file:
+<release file has not been read>
+Environment Variables:
+PATH=C:\Program Files\Git\mingw64\libexec\git-core;C:\Program Files\Git\mingw64\libexec\git-core;C:\Program Files\Git\mingw64\bin;C:\Program Files\Git\usr\bin;C:\Users\Administrator\bin;C:\Program Files (x86)\VMware\VMware Workstation\bin;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Windows\System32\OpenSSH;C:\Program Files\NVIDIA Corporation\NVIDIA App\NvDLISR;C:\Program Files (x86)\NVIDIA Corporation\PhysX\Common;C:\Program Files\Git\cmd;D:\CodeSofware\go\bin;C:\Program Files (x86)\Tencent\微信web开发者工具\dll;D:\CodeSofware\ChromeDriver\chromedriver-win64;D:\CodeSofware\Node;D:\CodeSofware\Erlang\Erlang OTP\bin;C:\Users\Administrator\AppData\Local\Programs\Python\Python312\Scripts;C:\Users\Administrator\AppData\Local\Programs\Python\Python312;D:\Conda\miniconda3;D:\Conda\miniconda3\Library\bin;D:\Conda\miniconda3\Scripts;C:\Program Files\Docker\Docker\resources\bin;C:\Users\Administrator\AppData\Local\Programs\Python\Python312\Scripts;C:\Users\Administrator\AppData\Local\Programs\Python\Python312;C:\Users\Administrator\AppData\Local\Programs\Python\Launcher;C:\Users\Administrator\AppData\Local\Microsoft\WindowsApps;C:\Users\Administrator\go\bin;D:\CodeSofware\Protoc\bin;C:\Users\Administrator\go\bin;C:\Users\Administrator\AppData\Local\Programs\Microsoft VS Code\bin;D:\CodeSofware\ChromeDriver\chromedriver-win64;C:\Users\Administrator\AppData\Roaming\npm;D:\CodeSofware\google\Antigravity\Antigravity\bin;D:\CodeSofware\Erlang\Erlang OTP\bin;D:\CodeSofware\goland\GoLand 2025.3.3\bin;D:\Pycharm\PyCharm 2026.2.0.1\bin;D:\Ollma
+USERNAME=Administrator
+DISPLAY=:0.0
+LC_ALL=en_US.UTF-8
+TERM=xterm-256color
+TMPDIR=C:\Users\Administrator\AppData\Local\Temp
+OS=Windows_NT
+PROCESSOR_IDENTIFIER=Intel64 Family 6 Model 151 Stepping 5, GenuineIntel
+TMP=C:\Users\Administrator\AppData\Local\Temp
+TEMP=C:\Users\Administrator\AppData\Local\Temp
+
+
+
+
+Periodic native trim disabled
+
+JNI global refs:
+JNI global refs: 0, weak refs: 0
+
+JNI global refs memory usage: 0, weak refs: 0
+
+Process memory usage:
+Resident Set Size: 13228K (0% of 33289648K total physical memory with 3033800K free physical memory)
+
+OOME stack traces (most recent first):
+Classloader memory used:
+
+---------------  S Y S T E M  ---------------
+
+OS:
+ Windows 11 , 64 bit Build 26100 (10.0.26100.6725)
+OS uptime: 27 days 19:05 hours
+Hyper-V role detected
+
+CPU: total 12 (initial active 12) (6 cores per cpu, 2 threads per core) family 6 model 151 stepping 5 microcode 0x2c, cx8, cmov, fxsr, ht, mmx, 3dnowpref, sse, sse2, sse3, ssse3, sse4.1, sse4.2, popcnt, lzcnt, tsc, tscinvbit, avx, avx2, aes, erms, clmul, bmi1, bmi2, adx, sha, fma, vzeroupper, clflush, clflushopt, clwb, hv, serialize, rdtscp, rdpid, fsrm, f16c, cet_ibt, cet_ss
+Processor Information for the first 12 processors :
+  Max Mhz: 2500, Current Mhz: 2500, Mhz Limit: 2500
+
+Memory: 4k page, system-wide physical 32509M (2963M free)
+TotalPageFile size 66259M (AvailPageFile size 283M)
+current process WorkingSet (physical memory assigned to process): 12M, peak: 12M
+current process commit charge ("private bytes"): 64M, peak: 572M
+
+vm_info: OpenJDK 64-Bit Server VM (21.0.10+1-b1163.108) for windows-amd64 JRE (21.0.10+1-b1163.108), built on 2026-02-06 by "builduser" with MS VC++ 16.10 / 16.11 (VS2019)
+
+END.
