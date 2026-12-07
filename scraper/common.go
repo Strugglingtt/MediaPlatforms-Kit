@@ -458,7 +458,9 @@ const selectSMSVerificationJS = `() => {` + smsChoiceContextJS + `
   }
   if (!visible(target) || target.matches(':disabled, [aria-disabled="true"]')) return {found: false, reason: '短信验证选项不可点击'};
   for (const root of roots) for (const e of root.querySelectorAll('[data-mpk-sms-choice]')) e.removeAttribute('data-mpk-sms-choice');
+  for (const root of roots) for (const e of root.querySelectorAll('[data-mpk-sms-label]')) e.removeAttribute('data-mpk-sms-label');
   target.setAttribute('data-mpk-sms-choice', '');
+  leaf.setAttribute('data-mpk-sms-label', '');
   return {found: true, reason: ''};
 }`
 
@@ -472,6 +474,26 @@ const selectedSMSOptionJS = `() => {
     for (const e of roots[i].querySelectorAll('*')) if (e.shadowRoot) roots.push(e.shadowRoot);
   }
   return null;
+}`
+
+const selectedSMSLabelJS = `() => {
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++) {
+    const selected = roots[i].querySelector('[data-mpk-sms-label]');
+    if (selected) return selected;
+    for (const e of roots[i].querySelectorAll('*')) if (e.shadowRoot) roots.push(e.shadowRoot);
+  }
+  return null;
+}`
+
+const smsChoiceClickDetailsJS = `() => {
+  const e = document.querySelector('[data-mpk-sms-choice]');
+  const r = e?.getBoundingClientRect();
+  const x = r ? Math.round(r.left + r.width / 2) : 0;
+  const y = r ? Math.round(r.top + r.height / 2) : 0;
+  const hit = r ? document.elementFromPoint(x, y) : null;
+  return {width: innerWidth, height: innerHeight, scrollY: Math.round(scrollY), x, y,
+    hit: hit ? hit.tagName.toLowerCase() : 'none', hitChoice: !!(e && hit && (e === hit || e.contains(hit)))};
 }`
 
 // SMSVerificationChoiceVisible reports whether the identity-verification method page is still shown.
@@ -519,19 +541,28 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 					reason = "点击短信验证选项失败: " + err.Error()
 					continue
 				}
-				deadline := time.Now().Add(8 * time.Second)
-				for {
-					if verification := DetectPhoneVerification(page, "douyin"); verification != nil && verification.Method == "sms" {
-						return true, ""
-					}
-					if !time.Now().Before(deadline) {
-						if SMSVerificationChoiceVisible(page) {
-							return false, "已点击接收短信验证码，但身份验证选择页未切换"
-						}
-						return false, "已点击接收短信验证码，但未识别到短信验证页"
-					}
-					time.Sleep(100 * time.Millisecond)
+				if waitForSMSVerification(page, 4*time.Second) {
+					return true, ""
 				}
+				if SMSVerificationChoiceVisible(page) {
+					if label, err := fr.Timeout(3 * time.Second).ElementByJS(&rod.EvalOptions{JS: selectedSMSLabelJS}); err == nil {
+						if err := label.Timeout(3*time.Second).Click(proto.InputMouseButtonLeft, 1); err == nil && waitForSMSVerification(page, 4*time.Second) {
+							return true, ""
+						}
+					}
+				}
+				var details struct {
+					Width     int    `json:"width"`
+					Height    int    `json:"height"`
+					ScrollY   int    `json:"scrollY"`
+					X         int    `json:"x"`
+					Y         int    `json:"y"`
+					Hit       string `json:"hit"`
+					HitChoice bool   `json:"hitChoice"`
+				}
+				EvalJSON(fr, smsChoiceClickDetailsJS, &details)
+				reason = fmt.Sprintf("已点击接收短信验证码，但未进入短信验证页（视口 %dx%d、滚动 %d、选项中心 %d,%d、命中 %s、命中选项 %t）", details.Width, details.Height, details.ScrollY, details.X, details.Y, details.Hit, details.HitChoice)
+				continue
 			}
 			if res.Reason != "" {
 				reason = res.Reason
@@ -539,6 +570,19 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 		}
 	}
 	return false, reason
+}
+
+func waitForSMSVerification(page *rod.Page, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if verification := DetectPhoneVerification(page, "douyin"); verification != nil && verification.Method == "sms" {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 const smsSendButtonJS = `const norm=e=>(e.innerText||e.textContent||'').replace(/\s+/g,'').trim(); const resendLabel=/^(重新发送|重新发送验证码|再次发送)$/; const sendLabel=/^(点击手机接收验证码|发送验证码|获取验证码|发送短信验证)$/; const choose= (buttons,re)=>{const matches=buttons.filter(e=>re.test(norm(e)));return matches.find(e=>e.matches('button,a,[role=button],[onclick]')||getComputedStyle(e).cursor==='pointer')||matches.find(e=>![...e.children].some(c=>norm(c)===norm(e)))||matches[0]}; const sendButton=buttons=>choose(buttons,resendLabel)||choose(buttons,sendLabel);`
@@ -1276,7 +1320,7 @@ func SaveVerificationFailureScreenshot(page *rod.Page, statusPath string) (path 
 	if page == nil || statusPath == "" {
 		return "", errf("验证页面或状态路径为空")
 	}
-	bin, err := page.Timeout(8*time.Second).Screenshot(true, &proto.PageCaptureScreenshot{Format: proto.PageCaptureScreenshotFormatPng})
+	bin, err := page.Timeout(8*time.Second).Screenshot(false, &proto.PageCaptureScreenshot{Format: proto.PageCaptureScreenshotFormatPng})
 	if err != nil {
 		return "", err
 	}

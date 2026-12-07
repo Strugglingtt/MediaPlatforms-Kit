@@ -3,6 +3,7 @@ package scraper
 import (
 	"bytes"
 	"fmt"
+	"image/png"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,7 +28,10 @@ func TestSaveVerificationFailureScreenshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape("<h2>身份验证</h2>")); err != nil {
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape("<div style='height:3000px'><h2>身份验证</h2></div>")); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Timeout(3 * time.Second).WaitLoad(); err != nil {
 		t.Fatal(err)
 	}
 	path, err := SaveVerificationFailureScreenshot(page, filepath.Join(t.TempDir(), "status.json"))
@@ -40,6 +44,10 @@ func TestSaveVerificationFailureScreenshot(t *testing.T) {
 	}
 	if !bytes.HasPrefix(bin, []byte("\x89PNG\r\n\x1a\n")) {
 		t.Fatal("verification screenshot is not a PNG")
+	}
+	image, err := png.DecodeConfig(bytes.NewReader(bin))
+	if err != nil || image.Height >= 3000 {
+		t.Fatalf("expected viewport screenshot, size=%dx%d, err=%v", image.Width, image.Height, err)
 	}
 }
 
@@ -81,7 +89,7 @@ func TestSelectSMSVerification(t *testing.T) {
 	if selected, reason := SelectSMSVerificationState(page); selected || reason == "" {
 		t.Fatalf("unchanged choice was reported selected: %v, %q", selected, reason)
 	}
-	if got := EvalText(page, `() => JSON.stringify([window.attempts,window.face||0,window.send||0])`); got != `[1,0,0]` {
+	if got := EvalText(page, `() => JSON.stringify([window.attempts,window.face||0,window.send||0])`); got != `[2,0,0]` {
 		t.Fatalf("wrong option or duplicate click: %s", got)
 	}
 	if _, err := page.Eval(`() => {window.advance = true}`); err != nil {
@@ -90,7 +98,7 @@ func TestSelectSMSVerification(t *testing.T) {
 	if selected, reason := SelectSMSVerificationState(page); !selected {
 		t.Fatalf("async choice did not advance: %s", reason)
 	}
-	if got := EvalText(page, `() => JSON.stringify([window.attempts,window.face||0,window.send||0])`); got != `[2,0,0]` {
+	if got := EvalText(page, `() => JSON.stringify([window.attempts,window.face||0,window.send||0])`); got != `[3,0,0]` {
 		t.Fatalf("retry clicked wrong option: %s", got)
 	}
 	if SelectSMSVerification(page) {
@@ -186,6 +194,33 @@ func TestSelectSMSVerificationTwoOptionChoice(t *testing.T) {
 	}
 	if v := DetectPhoneVerification(page, "douyin"); v == nil || v.Step != "code" || v.CodeLength != 6 {
 		t.Fatalf("code page was not detected: %+v", v)
+	}
+}
+
+func TestSelectSMSVerificationClicksLabelAfterRowMiss(t *testing.T) {
+	if FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := LaunchBrowser(BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<h2>身份验证</h2><div>手机刷脸验证</div>` +
+		`<div style="width:350px;height:64px;padding:10px"><span style="display:inline-block;width:130px" onclick="window.labelClicked=true;document.body.innerHTML='<h2>身份验证</h2><p>验证码已发送至 138****1234</p><input placeholder=短信验证码>'">接收短信验证码</span></div>` +
+		`<div>发送短信验证</div>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	if selected, reason := SelectSMSVerificationState(page); !selected {
+		t.Fatalf("SMS label was not clicked after row miss: %s", reason)
+	}
+	if got := EvalText(page, `() => String(!!window.labelClicked)`); got != "true" {
+		t.Fatalf("label click was not dispatched: %s", got)
 	}
 }
 
@@ -303,7 +338,7 @@ func TestSMSChoiceScreenshotLayout(t *testing.T) {
 			if selected, reason := SelectSMSVerificationState(page); selected || reason == "" {
 				t.Fatalf("choice did not advance but reported success: %v %q", selected, reason)
 			}
-			if got := EvalText(page, `() => JSON.stringify([window.sms||0,window.face||0,window.third||0])`); got != "[1,0,0]" {
+			if got := EvalText(page, `() => JSON.stringify([window.sms||0,window.face||0,window.third||0])`); got != "[2,0,0]" {
 				t.Fatalf("clicked wrong row: %s", got)
 			}
 			if _, err := page.Eval(`() => { window.advance = true }`); err != nil {
@@ -312,7 +347,7 @@ func TestSMSChoiceScreenshotLayout(t *testing.T) {
 			if selected, reason := SelectSMSVerificationState(page); !selected {
 				t.Fatalf("choice did not advance: %s", reason)
 			}
-			if got := EvalText(page, `() => JSON.stringify([window.sms||0,window.face||0,window.third||0])`); got != "[2,0,0]" {
+			if got := EvalText(page, `() => JSON.stringify([window.sms||0,window.face||0,window.third||0])`); got != "[3,0,0]" {
 				t.Fatalf("clicked wrong row on retry: %s", got)
 			}
 			load()

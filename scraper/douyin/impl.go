@@ -1072,6 +1072,13 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if opts.Headless {
+		if err := page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
+			Width: 1440, Height: 900, DeviceScaleFactor: 1, Mobile: false,
+		}); err != nil {
+			return nil, errf("设置抖音浏览器视口失败: %v", err)
+		}
+	}
 	if err := page.Timeout(60 * time.Second).Navigate(douyinHome); err != nil {
 		return nil, err
 	}
