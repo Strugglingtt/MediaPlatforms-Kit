@@ -40,6 +40,36 @@ func TestParseDouyinHomeAccount(t *testing.T) {
 	if account := parseDouyinHomeAccount("昵称：测试号\n粉丝数：120"); account.ExternalID != nil {
 		t.Fatalf("unexpected external ID: %+v", account)
 	}
+	if account := parseDouyinHomeAccount("账号名称\n分行展示的账号\n抖音号：dy_12345"); account.Name == nil || *account.Name != "分行展示的账号" {
+		t.Fatalf("name on next line was not captured: %+v", account)
+	}
+	account = parseDouyinHomeAccount("0\n🐮\n抖音号：40798530624\n这个人很懒，没有留下任何签名\n关注")
+	if account.Name == nil || *account.Name != "🐮" || account.ExternalID == nil || *account.ExternalID != "40798530624" {
+		t.Fatalf("name before Douyin ID was not captured: %+v", account)
+	}
+	if account := parseDouyinHomeAccount("0\n抖音号：40798530624"); account.Name != nil {
+		t.Fatalf("numeric statistic was used as account name: %+v", account)
+	}
+}
+
+func TestDouyinEmptyContentState(t *testing.T) {
+	for _, test := range []struct {
+		url, text string
+		want      bool
+	}{
+		{"https://creator.douyin.com/creator-micro/content/manage", "作品管理\n暂无作品", true},
+		{"https://creator.douyin.com/creator-micro/home", "作品管理\n还没有发布过作品", true},
+		{"https://creator.douyin.com/creator-micro/content/manage", "内容管理\n还没有任何作品", true},
+		{"https://creator.douyin.com/creator-micro/content/manage", "作品发布\n内容管理\n作品\n作品合集\n审核状态\n体裁\n发布日期\n最新发布\n导出数据\n没有更多作品", true},
+		{"https://creator.douyin.com/creator-micro/content/manage", "作品管理\n视频标题\n2026-12-07\n没有更多作品", false},
+		{"https://creator.douyin.com/creator-micro/home", "首页\n内容管理\n抖音号：40798530624", false},
+		{"https://creator.douyin.com/creator-micro/home", "通知中心\n暂无数据", false},
+		{"https://creator.douyin.com/creator-micro/content/manage", "作品管理\n加载中", false},
+	} {
+		if got := douyinEmptyContentState(test.url, test.text); got != test.want {
+			t.Errorf("empty content for %q / %q = %v, want %v", test.url, test.text, got, test.want)
+		}
+	}
 }
 
 func TestWaitDouyinMenuOrQRReturnsVisibleLoginQR(t *testing.T) {

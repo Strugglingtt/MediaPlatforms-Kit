@@ -19,6 +19,22 @@ func TestParseWechatAccountExternalID(t *testing.T) {
 	}
 }
 
+func TestWechatPlatformLoggedIn(t *testing.T) {
+	for _, test := range []struct {
+		url  string
+		want bool
+	}{
+		{"https://channels.weixin.qq.com/platform", true},
+		{"https://channels.weixin.qq.com/platform/post/list", true},
+		{"https://channels.weixin.qq.com/login.html?redirect=/platform", false},
+		{"https://other.example.com/platform", false},
+	} {
+		if got := wechatPlatformLoggedIn(test.url); got != test.want {
+			t.Errorf("wechatPlatformLoggedIn(%q) = %v, want %v", test.url, got, test.want)
+		}
+	}
+}
+
 func TestConfigAndInvalidCookie(t *testing.T) {
 	dir := t.TempDir()
 	cookie := filepath.Join(dir, "invalid.json")

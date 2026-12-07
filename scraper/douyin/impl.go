@@ -345,7 +345,14 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 		default:
 			session.SetVerification(nil)
 		}
-		if found := waitDouyinMenu(page, 1); found != nil {
+		found := waitDouyinMenu(page, 1)
+		if found == nil && verification == nil && !verificationQR && findDouyinQR(page) == nil {
+			if account := douyinHomeAccountOnce(page); account.ExternalID != nil {
+				found = page
+			}
+		}
+		if found != nil {
+			session.SetStage(LoginStageScanned, "已识别到账号首页，正在保存登录信息")
 			if e := SaveState(b, opts.CookiePath); e != nil {
 				logErr("[douyin] 保存 cookie 失败: " + e.Error())
 			} else {
@@ -355,6 +362,7 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 			if opts.LoginOnly {
 				WriteStatus(opts.StatusPath, "douyin", false, "登录成功")
 				account := douyinHomeAccount(page)
+				logDouyinLoginAccountMetadata(page, account)
 				if account.ExternalID == nil {
 					session.SetResult(nil, errf("未能从抖音首页识别抖音号ID"))
 					return
@@ -362,12 +370,6 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 				loginResult := douyinLoginResult()
 				loginResult.Account = account
 				session.SetResult(loginResult, nil)
-				if opts.Cancel != nil {
-					select {
-					case <-opts.Cancel:
-					case <-scraper.BrowserServiceDone():
-					}
-				}
 				return
 			}
 			WriteStatus(opts.StatusPath, "douyin", false, "登录成功，正在采集数据")
@@ -487,23 +489,78 @@ func parseRow(row rowRaw) *Video {
 }
 
 var douyinNameRe = regexp.MustCompile(`^(?:账号名称|抖音号名称|昵称)\s*[:：]\s*(.*)$`)
+var douyinNameLabelRe = regexp.MustCompile(`^(?:账号名称|抖音号名称|昵称)\s*[:：]?$`)
 var douyinFollowerRe = regexp.MustCompile(`(?:粉丝数|粉丝)\s*[:：]?\s*` + dyNumber)
 var douyinAccountIDRe = regexp.MustCompile(`(?im)^\s*抖音号(?:\s*ID)?\s*[:：]?\s*([A-Za-z0-9._-]{2,128})\s*$`)
 
 func douyinHomeAccount(page *rod.Page) *Account {
+	found := &Account{}
 	for i := 0; i < 10; i++ {
-		var text strings.Builder
-		for _, frame := range listFrames(page) {
-			text.WriteString(evalText(frame, `() => document.body.innerText || ''`))
-			text.WriteByte('\n')
-		}
-		account := parseDouyinHomeAccount(text.String())
+		account := douyinHomeAccountOnce(page)
 		if account.ExternalID != nil {
-			return account
+			found.ExternalID = account.ExternalID
+		}
+		if account.Name != nil {
+			found.Name = account.Name
+		}
+		found.Followers = account.Followers
+		if found.ExternalID != nil && (found.Name != nil || i >= 4) {
+			return found
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	return &Account{}
+	return found
+}
+
+func douyinHomeAccountOnce(page *rod.Page) *Account {
+	var text strings.Builder
+	for _, frame := range listFrames(page) {
+		text.WriteString(evalText(frame, `() => document.body.innerText || ''`))
+		text.WriteByte('\n')
+	}
+	return parseDouyinHomeAccount(text.String())
+}
+
+func logDouyinLoginAccountMetadata(page *rod.Page, account *Account) {
+	if encoded, err := json.Marshal(account); err == nil {
+		logInfo("[douyin] 登录账号元数据:", string(encoded))
+	}
+	if account != nil && account.Name != nil && strings.TrimSpace(*account.Name) != "" {
+		return
+	}
+	type pageMetadata struct {
+		URL         string   `json:"url"`
+		Title       string   `json:"title"`
+		MetaTitle   string   `json:"meta_title"`
+		Description string   `json:"description"`
+		AccountText []string `json:"account_text"`
+	}
+	var frames []pageMetadata
+	for _, frame := range listFrames(page) {
+		var metadata pageMetadata
+		if evalJSON(frame, `() => {
+  const meta = selector => document.querySelector(selector)?.content?.trim().slice(0, 200) || '';
+  const lines = (document.body?.innerText || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
+  const matches = new Set();
+  lines.forEach((line, i) => {
+    if (/抖音号|账号名称|昵称|用户名/.test(line)) {
+      for (let j = Math.max(0, i - 2); j <= Math.min(lines.length - 1, i + 2); j++) matches.add(j);
+    }
+  });
+  return {
+    url: location.href,
+    title: document.title.slice(0, 200),
+    meta_title: meta('meta[property="og:title"]'),
+    description: meta('meta[name="description"]'),
+    account_text: [...matches].sort((a, b) => a - b).slice(0, 30).map(i => lines[i].slice(0, 120))
+  };
+}`, &metadata) {
+			frames = append(frames, metadata)
+		}
+	}
+	if encoded, err := json.Marshal(frames); err == nil {
+		logInfo("[douyin] 首页账号名称诊断:", string(encoded))
+	}
 }
 
 func parseDouyinHomeAccount(text string) *Account {
@@ -517,12 +574,34 @@ func parseDouyinHomeAccount(text string) *Account {
 
 func parseDouyinAccount(text string) (*string, *int64) {
 	var name *string
-	for _, line := range strings.Split(text, "\n") {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		if m := douyinNameRe.FindStringSubmatch(line); m != nil {
 			n := strings.TrimSpace(m[1])
 			if n != "" {
 				name = &n
+				break
+			}
+		}
+		if douyinNameLabelRe.MatchString(line) && i+1 < len(lines) {
+			n := strings.TrimSpace(lines[i+1])
+			if n != "" && !strings.HasPrefix(n, "抖音号") && !douyinNameLabelRe.MatchString(n) {
+				name = &n
+				break
+			}
+		}
+	}
+	if name == nil {
+		for i, line := range lines {
+			if !douyinAccountIDRe.MatchString(strings.TrimSpace(line)) || i == 0 {
+				continue
+			}
+			candidate := strings.TrimSpace(lines[i-1])
+			if candidate != "" && len([]rune(candidate)) <= 40 &&
+				strings.Trim(candidate, "0123456789.,万亿") != "" &&
+				!douyinNameLabelRe.MatchString(candidate) && !strings.HasPrefix(candidate, "抖音号") {
+				name = &candidate
 			}
 			break
 		}
@@ -555,7 +634,8 @@ func waitDouyinMenuOrQR(page *rod.Page, seconds int, stopAtQR bool) (*rod.Page, 
 			if !evalJSON(fr, menuHasJS, &has, "内容管理") || !has {
 				continue
 			}
-			if u := currentURL(fr); strings.Contains(u, "//creator.douyin.com/") && douyinCreatorContent(page) {
+			if u := currentURL(fr); strings.Contains(u, "//creator.douyin.com/") &&
+				(douyinCreatorContent(page) || douyinHomeAccountOnce(page).ExternalID != nil && findDouyinQR(page) == nil) {
 				return fr, nil
 			}
 		}
@@ -577,6 +657,35 @@ func douyinCreatorContent(page *rod.Page) bool {
 		}
 		var rows []rowRaw
 		if evalJSON(fr, rowsJS, &rows) && len(rows) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+var douyinEmptyContentRe = regexp.MustCompile(`暂无(?:作品|视频|内容|数据|发布的作品)|还没有(?:(?:发布|上传|创作)(?:过)?(?:任何)?|任何)?(?:作品|视频|内容)|尚未(?:发布|上传)(?:过)?(?:作品|视频)|没有(?:发布|上传)(?:过)?(?:作品|视频)`)
+var douyinContentPageRe = regexp.MustCompile(`作品管理|作品列表|全部作品|视频管理|我的作品`)
+var douyinPublishDateRe = regexp.MustCompile(`20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}`)
+
+func douyinEmptyContentState(url, text string) bool {
+	if !strings.Contains(url, "/content") && !douyinContentPageRe.MatchString(text) {
+		return false
+	}
+	if douyinEmptyContentRe.MatchString(text) {
+		return true
+	}
+	// 「没有更多作品」也会出现在有作品列表的末尾，需要排除带发布日期的列表。
+	return strings.Contains(text, "没有更多作品") && !douyinPublishDateRe.MatchString(text)
+}
+
+func douyinEmptyContent(page *rod.Page) bool {
+	for _, frame := range listFrames(page) {
+		var state struct {
+			URL  string `json:"url"`
+			Text string `json:"text"`
+		}
+		if evalJSON(frame, `() => ({url: location.href, text: document.body?.innerText || ''})`, &state) &&
+			douyinEmptyContentState(state.URL, state.Text) {
 			return true
 		}
 	}
@@ -1049,21 +1158,12 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 	if opts.LoginOnly {
 		WriteStatus(opts.StatusPath, "douyin", false, "登录成功")
 		account := douyinHomeAccount(page)
+		logDouyinLoginAccountMetadata(page, account)
 		if account.ExternalID == nil {
 			return nil, errf("未能从抖音首页识别抖音号ID")
 		}
 		result := douyinLoginResult()
 		result.Account = account
-		if opts.Cancel != nil {
-			handedOff = true
-			go func() {
-				select {
-				case <-opts.Cancel:
-				case <-scraper.BrowserServiceDone():
-				}
-				closeBrowser()
-			}()
-		}
 		return result, nil
 	}
 	return collectDouyin(page, b, opts)
@@ -1083,6 +1183,7 @@ func collectDouyin(page *rod.Page, b *rod.Browser, opts DouyinOptions) (*Result,
 		return nil, errf("未能点击「内容管理」菜单")
 	}
 	contentDeadline := time.Now().Add(5 * time.Second)
+	emptyContent := false
 	for time.Now().Before(contentDeadline) {
 		rowsReady := false
 		for _, fr := range listFrames(page) {
@@ -1095,12 +1196,19 @@ func collectDouyin(page *rod.Page, b *rod.Browser, opts DouyinOptions) (*Result,
 		if rowsReady {
 			break
 		}
+		if douyinEmptyContent(page) {
+			emptyContent = true
+			break
+		}
 		time.Sleep(300 * time.Millisecond)
 	}
 	t2 := time.Now()
-	videos := collectDouyinList(page)
+	videos := []*Video{}
+	if !emptyContent {
+		videos = collectDouyinList(page)
+	}
 	logInfo("[douyin] 列表采集耗时:", time.Since(t2).Round(time.Millisecond), "条数:", len(videos))
-	if len(videos) == 0 {
+	if len(videos) == 0 && !emptyContent && !douyinEmptyContent(page) {
 		return nil, errf("无法可靠识别视频列表及标题/发布时间，不会输出 0 条伪成功；DOM 诊断: %s", douyinDiagnostic(page))
 	}
 	if e := SaveState(b, opts.CookiePath); e != nil {
