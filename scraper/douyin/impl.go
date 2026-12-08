@@ -327,6 +327,9 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 					err = errf("验证码页面已切换")
 				} else {
 					err = scraper.ApplyVerification(page, cmd)
+					if err == nil && cmd.Action == "submit" {
+						err = confirmDouyinSMSSubmission(page, opts.StatusPath, 6*time.Second)
+					}
 				}
 				if err != nil {
 					err = douyinVerificationFailure(page, opts.StatusPath, err)
@@ -749,6 +752,21 @@ func verificationPageSnippet(page *rod.Page) string {
 	return ""
 }
 
+func confirmDouyinSMSSubmission(page *rod.Page, statusPath string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		v := scraper.DetectPhoneVerification(page, "douyin")
+		if v != nil && v.Step == "error" {
+			return douyinVerificationFailure(page, statusPath, errf("页面提示验证码有误: %s", verificationPageSnippet(page)))
+		}
+		if v == nil && !onVerificationQRPage(page) {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return douyinVerificationFailure(page, statusPath, errf("验证码已提交，但页面仍显示身份验证: %s", verificationPageSnippet(page)))
+}
+
 func onVerificationQRPage(page *rod.Page) bool {
 	for _, fr := range listFrames(page) {
 		var ok bool
@@ -1166,14 +1184,14 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 			return pendingDouyinVerification(page, b, opts, &handedOff, closeBrowser)
 		}
 		if opts.NoWaitScan {
-			session := newPendingLogin(QRDataURL(bin), opts.QRPath, "登录已过期，请扫描返回的二维码（二维码在后台持续等待，最长 10 分钟）")
+			session := newPendingLogin(QRDataURL(bin), opts.QRPath, "请扫描当前二维码，浏览器正在等待扫码")
 			WriteStatus(opts.StatusPath, "douyin", true, "等待扫码登录")
 			logInfo("[douyin] 已返回二维码，浏览器保持运行等待扫码，最长", loginWaitDuration())
 			handedOff = true
 			go keepDouyinLoginAlive(page, b, opts, session, closeBrowser)
-			message := "登录已过期，请扫描返回的二维码；扫码成功后浏览器会自动保存登录状态并继续采集数据"
+			message := "请扫描当前二维码；扫码成功后浏览器会自动保存登录状态并继续采集数据"
 			if opts.LoginOnly {
-				message = "登录已过期，请扫描返回的二维码；扫码成功后浏览器会自动保存登录状态"
+				message = "请扫描当前二维码；扫码成功后浏览器会自动保存登录状态"
 			}
 			return &Result{Platform: "douyin", FetchedAt: nowStr(), LoginRequired: true,
 				QRImage: QRDataURL(bin), QRPath: opts.QRPath, Message: message, Session: session}, nil

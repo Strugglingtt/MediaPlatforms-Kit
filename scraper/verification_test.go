@@ -920,6 +920,38 @@ func TestApplyVerificationCustomDouyinButton(t *testing.T) {
 	}
 }
 
+func TestApplyVerificationCreatorSMSUsesPageClick(t *testing.T) {
+	if FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := LaunchBrowser(BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<main class="second_verify_panel"><h2>身份验证</h2><input placeholder="请输入验证码" maxlength="6" oninput="document.querySelector('button').disabled=true;setTimeout(()=>{document.querySelector('button').disabled=false},40)"><button onclick="window.clicked={trusted:event.isTrusted,value:document.querySelector('input').value}">验证</button></main>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Timeout(3 * time.Second).WaitLoad(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyVerification(page, VerificationCommand{Action: "submit", Code: "123456"}); err != nil {
+		t.Fatal(err)
+	}
+	var clicked struct {
+		Trusted bool   `json:"trusted"`
+		Value   string `json:"value"`
+	}
+	if !EvalJSON(page, `() => window.clicked`, &clicked) || clicked.Trusted || clicked.Value != "123456" {
+		t.Fatalf("creator SMS button did not receive a DOM click: %+v", clicked)
+	}
+}
+
 func TestPendingLoginResendLifecycle(t *testing.T) {
 	withoutButton := NewPendingLogin("qr", "", "waiting")
 	withoutButton.SetVerification(&LoginVerification{Method: "sms", Step: "send", CanResend: true})

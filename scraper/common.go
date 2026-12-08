@@ -731,7 +731,7 @@ func ApplyVerification(page *rod.Page, cmd VerificationCommand) error {
 		return errf("当前仍在身份验证方式选择页")
 	}
 	for _, fr := range ListFrames(page) {
-		var ok bool
+		var mode string
 		js := `(payload) => {
   const visible=e=>{if(!e.getClientRects().length||e.disabled||e.getAttribute('aria-disabled')==='true')return false;for(let n=e;n;n=n.parentElement||(n.getRootNode().host||null)){const s=getComputedStyle(n);if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0)return false}const r=e.getBoundingClientRect();return [0.25,0.5,0.75].some(f=>{const top=document.elementFromPoint(r.left+r.width*f,r.top+r.height/2);return top&&(top===e||e.contains(top)||top.contains(e))})};
   const normText=e=>(e.innerText||e.textContent||'').replace(/\s+/g,'').trim();
@@ -740,19 +740,43 @@ func ApplyVerification(page *rod.Page, cmd VerificationCommand) error {
   const buttons=[...document.querySelectorAll('*')].filter(visible);
   ` + smsSendButtonJS + `
   const mark=e=>{for(const old of document.querySelectorAll('[data-mpk-verification-action]'))old.removeAttribute('data-mpk-verification-action');e.setAttribute('data-mpk-verification-action','');return true};
-  if(payload.action==='resend'||payload.action==='send'){const b=payload.action==='send'?buttons.find(e=>sendLabel.test(normText(e))):sendButton(buttons);if(!b)return false;return mark(b)}
-  if(!code)return false;
+  if(payload.action==='resend'||payload.action==='send'){const b=payload.action==='send'?buttons.find(e=>sendLabel.test(normText(e))):sendButton(buttons);if(!b)return '';mark(b);return 'mouse'}
+  if(!code)return '';
   const submitLabels=['验证','确认','确定','提交','登录','确认验证','提交验证'];
-  const candidates=[...document.querySelectorAll('*')].filter(e=>visible(e)&&submitLabels.includes(normText(e)));
+  const scope=code.closest('[class*="second_verify_panel"]')||document;
+  const candidates=[...scope.querySelectorAll('*')].filter(e=>visible(e)&&submitLabels.includes(normText(e)));
   const b=candidates.find(e=>e.matches('button,[role=button],a,[onclick]'))||candidates.find(e=>![...e.children].some(c=>visible(c)&&submitLabels.includes(normText(c))))||candidates[0];
-  if(!b)return false;
+  if(!b)return '';
   const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
   setter.call(code,payload.code);
   code.dispatchEvent(new Event('input',{bubbles:true}));
   code.dispatchEvent(new Event('change',{bubbles:true}));
-  return mark(b)
+  if (payload.action==='submit' && code.closest('[class*="second_verify_panel"]')) {
+    mark(b);
+    return 'dom'
+  }
+  mark(b);
+  return 'mouse'
 }`
-		if EvalJSON(fr, js, &ok, map[string]string{"action": cmd.Action, "code": cmd.Code}) && ok {
+		if EvalJSON(fr, js, &mode, map[string]string{"action": cmd.Action, "code": cmd.Code}) && mode != "" {
+			if mode == "dom" {
+				time.Sleep(200 * time.Millisecond)
+				var clicked bool
+				if EvalJSON(fr, `() => {
+  const panel=document.querySelector('[class*="second_verify_panel"]');
+  if(!panel)return false;
+  const labels=['验证','确认','确定','提交','登录','确认验证','提交验证'];
+  const norm=e=>(e.innerText||e.textContent||'').replace(/\s+/g,'').trim();
+  const marked=panel.querySelector('[data-mpk-verification-action]');
+  const candidates=[...panel.querySelectorAll('*')].filter(e=>labels.includes(norm(e)));
+  const b=marked&&marked.isConnected?marked:candidates.find(e=>e.matches('button,[role=button],a,[onclick]'))||candidates.find(e=>![...e.children].some(c=>labels.includes(norm(c))))||candidates[0];
+  if(!b||b.disabled||b.getAttribute('aria-disabled')==='true')return false;
+  b.click();return true;
+}`, &clicked) && clicked {
+					return nil
+				}
+				return errf("验证码已输入，但页面上的验证按钮不可点击")
+			}
 			action, err := fr.Timeout(3 * time.Second).Element("[data-mpk-verification-action]")
 			if err != nil {
 				return errf("验证码操作控件已消失: %v", err)
