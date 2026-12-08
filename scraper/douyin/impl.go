@@ -288,6 +288,7 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 	deadline := time.Now().Add(loginWaitDuration())
 	round := 0
 	autoChoiceAttempted := ""
+	verificationDiagnosticSaved := false
 	var autoChoiceRetryAt time.Time
 	for time.Now().Before(deadline) {
 		select {
@@ -307,6 +308,7 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 		verificationQR := false
 		switch {
 		case verification != nil:
+			verificationDiagnosticSaved = false
 			session.SetVerification(verification)
 			if shouldAutoSelectDouyinSMS(verification, autoChoiceAttempted) && !time.Now().Before(autoChoiceRetryAt) {
 				autoChoiceAttempted = verification.ID
@@ -349,12 +351,21 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 			verificationQR = true
 			if !captureVerificationQR(page, session) {
 				session.SetVerification(nil)
-				session.SetStage(scraper.LoginStageVerification, "身份验证页面已打开，正在识别验证方式")
-				if round%10 == 0 {
-					logInfo("[douyin] 身份验证页未识别到可操作校验，页面文本:", verificationPageSnippet(page))
+				message := "已进入身份验证页面，但暂未识别到可操作的验证方式"
+				if !verificationDiagnosticSaved {
+					verificationDiagnosticSaved = true
+					if path, screenshotErr := scraper.SaveVerificationFailureScreenshot(page, opts.StatusPath); screenshotErr == nil {
+						message += "；页面截图已保存: " + path
+						logInfo("[douyin] 身份验证页未识别到可操作校验，页面截图:", path, "页面文本:", verificationPageSnippet(page))
+					} else {
+						message += "；保存页面截图失败: " + screenshotErr.Error()
+						logErr("[douyin] 身份验证页未识别到可操作校验，截图失败:", screenshotErr, "页面文本:", verificationPageSnippet(page))
+					}
 				}
+				session.SetStage(scraper.LoginStageVerification, message)
 			}
 		default:
+			verificationDiagnosticSaved = false
 			session.SetVerification(nil)
 		}
 		found := waitDouyinMenu(page, 1)
