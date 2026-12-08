@@ -152,6 +152,32 @@ func TestDouyinVerificationEntry(t *testing.T) {
 	}
 }
 
+func TestDouyinQRRefreshUsesTrustedClick(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<button onclick="window.trusted=event.isTrusted">刷新二维码</button>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	if !douyinClickQRRefresh(page) {
+		t.Fatal("refresh control was not clicked")
+	}
+	var trusted bool
+	if !evalJSON(page, `() => window.trusted === true`, &trusted) || !trusted {
+		t.Fatal("refresh control did not receive a trusted click")
+	}
+}
+
 func TestDouyinVerificationQRRefresh(t *testing.T) {
 	if scraper.FindChrome() == "" {
 		t.Skip("Chrome is not installed")
@@ -232,9 +258,10 @@ func TestConfigAndInvalidCookie(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := scraper.Config{CookiePath: cookie, ProfileDir: filepath.Join(dir, "profile"), QRPath: filepath.Join(dir, "qr.png"), StatusPath: filepath.Join(dir, "status.json"), Headless: true}
+	cfg.ProxyServer = "http://172.19.240.1:17890"
 	c := New(cfg).(*client)
 	login := c.options(true)
-	if login.CookiePath != cfg.CookiePath || login.ProfileDir != cfg.ProfileDir || login.QRPath != cfg.QRPath || login.StatusPath != cfg.StatusPath || !login.Headless || !login.NoWaitScan || !login.LoginOnly {
+	if login.CookiePath != cfg.CookiePath || login.ProfileDir != cfg.ProfileDir || login.QRPath != cfg.QRPath || login.StatusPath != cfg.StatusPath || login.ProxyServer != cfg.ProxyServer || !login.Headless || !login.NoWaitScan || !login.LoginOnly {
 		t.Fatalf("login options: %+v", login)
 	}
 	if opts := c.options(false); opts.LoginOnly || !opts.NoWaitScan {

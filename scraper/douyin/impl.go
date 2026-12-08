@@ -130,26 +130,14 @@ const qrRefreshJS = `() => {
     }
   };
   walk(document);
-  for (const f of document.querySelectorAll('iframe')) {
-    try { walk(f.contentDocument); } catch (err) {}
-  }
-  if (!cands.length) return false;
+  if (!cands.length) return null;
   let best = cands[0], bestArea = Infinity;
   for (const e of cands) {
     const r = e.getBoundingClientRect();
     const area = r.width * r.height;
     if (area > 0 && area < bestArea) { best = e; bestArea = area; }
   }
-  const r = best.getBoundingClientRect();
-  const opts = {bubbles: true, cancelable: true, view: window,
-    clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
-  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
-    try {
-      const ev = type.indexOf('pointer') === 0 ? new PointerEvent(type, opts) : new MouseEvent(type, opts);
-      best.dispatchEvent(ev);
-    } catch (err) {}
-  }
-  return true;
+  return best;
 }`
 
 const qrCoveredJS = `() => {
@@ -298,9 +286,9 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 			return
 		default:
 		}
-		verification := scraper.DetectSMSVerificationChoice(page)
+		verification := scraper.DetectPhoneVerification(page, "douyin")
 		if verification == nil {
-			verification = scraper.DetectPhoneVerification(page, "douyin")
+			verification = scraper.DetectSMSVerificationChoice(page)
 		}
 		if verification == nil || verification.Method != "choice" {
 			autoChoiceAttempted = ""
@@ -417,7 +405,7 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 			} else if session.Stage() != scraper.LoginStageWaiting {
 				refreshErr = errf("当前不在等待扫码阶段")
 			} else {
-				refreshErr = refreshDouyinQR(page, session)
+				refreshErr = updateDouyinQR(page, session, true)
 			}
 			session.CompleteQRRefresh(refreshErr)
 		default:
@@ -825,8 +813,8 @@ func douyinQRExpired(page *rod.Page) bool {
 
 func douyinClickQRRefresh(page *rod.Page) bool {
 	for _, fr := range listFrames(page) {
-		var clicked bool
-		if evalJSON(fr, qrRefreshJS, &clicked) && clicked {
+		button, err := fr.Timeout(3 * time.Second).ElementByJS(&rod.EvalOptions{JS: qrRefreshJS})
+		if err == nil && button.Timeout(3*time.Second).Click(proto.InputMouseButtonLeft, 1) == nil {
 			return true
 		}
 	}
@@ -834,6 +822,10 @@ func douyinClickQRRefresh(page *rod.Page) bool {
 }
 
 func refreshDouyinQR(page *rod.Page, session *PendingLogin) error {
+	return updateDouyinQR(page, session, false)
+}
+
+func updateDouyinQR(page *rod.Page, session *PendingLogin, force bool) error {
 	if douyinVerificationPending(page) {
 		return errf("当前处于身份验证阶段，不能刷新登录二维码")
 	}
@@ -841,15 +833,23 @@ func refreshDouyinQR(page *rod.Page, session *PendingLogin) error {
 	if findDouyinQR(page) == nil {
 		return errf("未找到可见的登录二维码")
 	}
-	if douyinQRExpired(page) {
+	before, _, _ := session.QR()
+	if force || douyinQRExpired(page) {
 		if !douyinClickQRRefresh(page) {
-			return errf("二维码已过期，但未找到刷新按钮")
+			if !force {
+				return errf("二维码已过期，但未找到可点击的刷新按钮")
+			}
+			logInfo("[douyin] 页面没有二维码刷新按钮，重新打开登录页")
+			if err := page.Timeout(45 * time.Second).Navigate(douyinHome); err != nil {
+				return errf("重新打开登录页失败: %v", err)
+			}
+		} else {
+			logInfo("[douyin] 已真实点击二维码刷新按钮")
+			time.Sleep(2 * time.Second)
 		}
-		logInfo("[douyin] 检测到二维码过期，已点击刷新")
-		time.Sleep(2 * time.Second)
 	}
 	var qr *rod.Element
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 20; i++ {
 		qr = findDouyinQR(page)
 		if qr != nil {
 			break
@@ -878,11 +878,15 @@ func refreshDouyinQR(page *rod.Page, session *PendingLogin) error {
 	if err != nil || len(bin) == 0 {
 		return errf("登录二维码截图失败: %v", err)
 	}
+	image := QRDataURL(bin)
+	if force && image == before {
+		return errf("点击刷新后二维码未变化，未返回旧码")
+	}
 	_, path, msg := session.QR()
 	if err := os.WriteFile(path, bin, 0o644); err != nil {
 		return err
 	}
-	session.UpdateQR(QRDataURL(bin), msg)
+	session.UpdateQR(image, msg)
 	return nil
 }
 
@@ -995,14 +999,15 @@ func collectDouyinList(page *rod.Page) []*Video {
 
 // DouyinOptions 抖音抓取参数。
 type DouyinOptions struct {
-	CookiePath string
-	ProfileDir string
-	Headless   bool
-	QRPath     string
-	StatusPath string
-	NoWaitScan bool
-	LoginOnly  bool
-	Cancel     <-chan struct{}
+	CookiePath  string
+	ProfileDir  string
+	Headless    bool
+	ProxyServer string
+	QRPath      string
+	StatusPath  string
+	NoWaitScan  bool
+	LoginOnly   bool
+	Cancel      <-chan struct{}
 }
 
 func douyinLoginResult() *Result {
@@ -1054,7 +1059,11 @@ func ScrapeDouyin(opts DouyinOptions) (res *Result, err error) {
 	default:
 	}
 	profileHasState := scraper.PrepareProfile(opts.ProfileDir)
-	b, err := launchBrowser(scraper.BrowserOptions{Headless: opts.Headless, UserDataDir: opts.ProfileDir})
+	browserOpts := scraper.BrowserOptions{Headless: opts.Headless, UserDataDir: opts.ProfileDir}
+	if opts.ProxyServer != "" {
+		browserOpts.Args = []string{"proxy-server=" + opts.ProxyServer}
+	}
+	b, err := launchBrowser(browserOpts)
 	if err != nil {
 		return nil, errf("浏览器启动失败: %v（配置目录 %s 可能被其他浏览器进程占用；可用 videoscraper cleanup 清理残留进程后重试）", err, opts.ProfileDir)
 	}

@@ -11,14 +11,15 @@ func New(config scraper.Config) scraper.Scraper { return &client{config: config}
 
 func (c *client) options(loginOnly bool) DouyinOptions {
 	return DouyinOptions{
-		CookiePath: c.config.CookiePath,
-		ProfileDir: c.config.ProfileDir,
-		QRPath:     c.config.QRPath,
-		StatusPath: c.config.StatusPath,
-		Headless:   c.config.Headless,
-		NoWaitScan: !c.config.WaitForScan,
-		LoginOnly:  loginOnly,
-		Cancel:     c.config.Cancel,
+		CookiePath:  c.config.CookiePath,
+		ProfileDir:  c.config.ProfileDir,
+		QRPath:      c.config.QRPath,
+		StatusPath:  c.config.StatusPath,
+		Headless:    c.config.Headless,
+		ProxyServer: c.config.ProxyServer,
+		NoWaitScan:  !c.config.WaitForScan,
+		LoginOnly:   loginOnly,
+		Cancel:      c.config.Cancel,
 	}
 }
 

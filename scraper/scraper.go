@@ -9,6 +9,7 @@ type Config struct {
 	QRPath      string
 	StatusPath  string
 	Headless    bool
+	ProxyServer string
 	WaitForScan bool
 	Cancel      <-chan struct{}
 }

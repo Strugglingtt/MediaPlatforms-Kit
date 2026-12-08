@@ -197,6 +197,65 @@ func TestSelectSMSVerificationTwoOptionChoice(t *testing.T) {
 	}
 }
 
+func TestSelectSMSVerificationCreatorCenterFallback(t *testing.T) {
+	if FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := LaunchBrowser(BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<h2>身份验证</h2><div class="uc_verification_component_list_item-abc" onclick="document.querySelector('#panel').innerHTML='<h2>短信已发送至 181******60</h2><input placeholder=请输入验证码 maxlength=6>'">接收短信验证码</div>` +
+		`<div class="uc_verification_component_list_item-abc">发送短信验证</div><div id="panel"></div>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	if selected, reason := SelectSMSVerificationState(page); !selected {
+		t.Fatalf("creator center choice did not advance: %s", reason)
+	}
+	if verification := DetectPhoneVerification(page, "douyin"); verification == nil || verification.Method != "sms" || verification.CodeLength != 6 {
+		t.Fatalf("creator center SMS input not detected: %+v", verification)
+	}
+}
+
+func TestClickSelectedSMSOptionFallbackOnlyTargetsReception(t *testing.T) {
+	if FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := LaunchBrowser(BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<h2>身份验证</h2><div class="uc_verification_component_list_item-abc" data-mpk-sms-choice onclick="window.reception=(window.reception||0)+1">接收短信验证码</div>` +
+		`<div class="uc_verification_component_list_item-abc" onclick="window.other=(window.other||0)+1">发送短信验证</div>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	var clicked bool
+	if !EvalJSON(page, clickSelectedSMSOptionJS, &clicked) || !clicked {
+		t.Fatal("reception option was not clicked")
+	}
+	if got := EvalText(page, `() => JSON.stringify([window.reception||0,window.other||0])`); got != "[1,0]" {
+		t.Fatalf("wrong option clicked: %s", got)
+	}
+	if _, err := page.Eval(`() => { const row = document.querySelector('[data-mpk-sms-choice]'); row.removeAttribute('data-mpk-sms-choice'); row.nextElementSibling.setAttribute('data-mpk-sms-choice', ''); }`); err != nil {
+		t.Fatal(err)
+	}
+	if !EvalJSON(page, clickSelectedSMSOptionJS, &clicked) || clicked {
+		t.Fatal("fallback clicked an option other than SMS reception")
+	}
+}
+
 func TestSelectSMSVerificationClicksLabelAfterRowMiss(t *testing.T) {
 	if FindChrome() == "" {
 		t.Skip("Chrome is not installed")

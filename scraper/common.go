@@ -487,6 +487,17 @@ const selectedSMSLabelJS = `() => {
   return null;
 }`
 
+const clickSelectedSMSOptionJS = `() => {
+  const selected = document.querySelector('[data-mpk-sms-choice]');
+  if (!selected || !selected.matches('[class*="uc_verification_component_list_item"]') ||
+      !/^接收(?:短信)?验证码$/.test((selected.innerText || '').replace(/\s+/g, ''))) return false;
+  const r = selected.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  if (!hit || !selected.contains(hit)) return false;
+  selected.click();
+  return true;
+}`
+
 const selectedSMSArrowJS = `() => {
   const roots = [document];
   for (let i = 0; i < roots.length; i++) {
@@ -572,6 +583,15 @@ func SelectSMSVerificationState(page *rod.Page) (bool, string) {
 		}
 		if EvalJSON(fr, selectSMSVerificationJS, &res) {
 			if res.Found {
+				// This creator-center row responds to a DOM click even when headless
+				// Chrome never delivers its mouse event to the page.
+				var clicked bool
+				if EvalJSON(fr, clickSelectedSMSOptionJS, &clicked) && clicked {
+					if waitForSMSVerification(page, 3*time.Second) {
+						return true, ""
+					}
+					return false, "已点击接收短信验证码，但页面未出现可见的验证码输入框"
+				}
 				var watching bool
 				EvalJSON(fr, smsChoiceClickWatchJS, &watching)
 				clickEvents := make([]json.RawMessage, 0, 4)
@@ -665,9 +685,6 @@ func waitForSMSVerification(page *rod.Page, timeout time.Duration) bool {
 const smsSendButtonJS = `const norm=e=>(e.innerText||e.textContent||'').replace(/\s+/g,'').trim(); const resendLabel=/^(重新发送|重新发送验证码|再次发送)$/; const sendLabel=/^(点击手机接收验证码|发送验证码|获取验证码|发送短信验证)$/; const choose= (buttons,re)=>{const matches=buttons.filter(e=>re.test(norm(e)));return matches.find(e=>e.matches('button,a,[role=button],[onclick]')||getComputedStyle(e).cursor==='pointer')||matches.find(e=>![...e.children].some(c=>norm(c)===norm(e)))||matches[0]}; const sendButton=buttons=>choose(buttons,resendLabel)||choose(buttons,sendLabel);`
 
 func DetectPhoneVerification(page *rod.Page, platform string) *LoginVerification {
-	if platform == "douyin" && SMSVerificationChoiceVisible(page) {
-		return nil
-	}
 	var info struct {
 		Found  bool   `json:"found"`
 		Step   string `json:"step"`
@@ -681,7 +698,8 @@ func DetectPhoneVerification(page *rod.Page, platform string) *LoginVerification
   if(!/身份验证|安全验证|短信验证码已发送|短信已发送至|验证码已发送至/.test(t) && !/\b1\d{2}\*{3,8}\d{2,4}(?![\d*])/.test(t)) return {found:false};
   const visible=e=>{if(e.disabled||e.getAttribute('aria-disabled')==='true')return false;for(let n=e;n;n=n.parentElement||(n.getRootNode().host||null)){const s=getComputedStyle(n);if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0)return false}const r=e.getBoundingClientRect();if(!r.width||!r.height)return false;return [0.25,0.5,0.75].some(f=>{const x=r.left+r.width*f,y=r.top+r.height/2,top=document.elementFromPoint(x,y);return top&&(top===e||e.contains(top)||top.contains(e))})};
   const inputs=[...document.querySelectorAll('input')].filter(visible);
-  const code=inputs.find(e=>/验证码|短信|code/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||'')));
+  const code=inputs.find(e=>/验证码|短信|code/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||'')) && e.closest('[class*="second_verify_panel"]')) || inputs.find(e=>/验证码|短信|code/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||'')));
+  if (document.querySelector('[class*="second_verify_panel"]') && !code) return {found:false};
   const buttons=[...document.querySelectorAll('*')].filter(visible);
   ` + smsSendButtonJS + `
   const send=sendButton(buttons);
@@ -694,6 +712,9 @@ func DetectPhoneVerification(page *rod.Page, platform string) *LoginVerification
 }`
 	for _, fr := range ListFrames(page) {
 		if EvalJSON(fr, js, &info) && info.Found {
+			if platform == "douyin" && info.Step == "send" && SMSVerificationChoiceVisible(page) {
+				return nil
+			}
 			return &LoginVerification{Method: "sms", Step: info.Step, PhoneMasked: info.Phone, CodeLength: info.Length, RetryAfterSeconds: info.Retry, CanSubmit: info.Step == "code" || info.Step == "error", CanResend: info.Resend}
 		}
 	}
@@ -715,7 +736,7 @@ func ApplyVerification(page *rod.Page, cmd VerificationCommand) error {
   const visible=e=>{if(!e.getClientRects().length||e.disabled||e.getAttribute('aria-disabled')==='true')return false;for(let n=e;n;n=n.parentElement||(n.getRootNode().host||null)){const s=getComputedStyle(n);if(s.display==='none'||s.visibility==='hidden'||Number(s.opacity)===0)return false}const r=e.getBoundingClientRect();return [0.25,0.5,0.75].some(f=>{const top=document.elementFromPoint(r.left+r.width*f,r.top+r.height/2);return top&&(top===e||e.contains(top)||top.contains(e))})};
   const normText=e=>(e.innerText||e.textContent||'').replace(/\s+/g,'').trim();
   const inputs=[...document.querySelectorAll('input')].filter(visible);
-  const code=inputs.find(e=>/验证码|短信|code/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||'')));
+  const code=inputs.find(e=>/验证码|短信|code/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||'')) && e.closest('[class*="second_verify_panel"]')) || inputs.find(e=>/验证码|短信|code/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||'')));
   const buttons=[...document.querySelectorAll('*')].filter(visible);
   ` + smsSendButtonJS + `
   const mark=e=>{for(const old of document.querySelectorAll('[data-mpk-verification-action]'))old.removeAttribute('data-mpk-verification-action');e.setAttribute('data-mpk-verification-action','');return true};
