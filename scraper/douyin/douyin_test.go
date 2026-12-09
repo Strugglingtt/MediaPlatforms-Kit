@@ -145,6 +145,264 @@ func TestDouyinEmptyContentState(t *testing.T) {
 	}
 }
 
+func TestDouyinRowsJSExtractsIDWithoutTitle(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<article><div>2026-12-07</div><div>播放</div><div>128</div><div>点赞</div><div>5</div></article><script>
+const row=document.querySelector('article');
+const empty={memoizedProps:{data:{create_time:Date.UTC(2026,11,7)/1000,aweme_id:7600000000000000001n.toString(),desc:''}}};
+const titled={pendingProps:{data:{create_time:Date.UTC(2026,11,7)/1000,aweme_id:'7600000000000000002',desc:'另一个同日作品'}}};
+empty.sibling=titled;
+row['__reactFiber$fixture']={child:empty};
+</script>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	var rows []rowRaw
+	if !evalJSON(page, rowsJS, &rows) || len(rows) != 1 {
+		t.Fatalf("titleless row was not recognized: %+v", rows)
+	}
+	video := parseRow(rows[0])
+	if video.VideoID != "7600000000000000001" || video.Title != "" {
+		t.Fatalf("unexpected titleless video: %+v", video)
+	}
+}
+
+func TestCollectDouyinListKeepsTitlelessVideos(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<div id="list" style="height:600px;overflow:auto"><section id="rows"></section><footer>没有更多作品</footer></div><script>
+const rows=document.querySelector('#rows');
+for(let i=1;i<=7;i++){
+  const row=document.createElement('article');
+  row.innerHTML='<div>2026-12-07</div><div>播放</div><div>128</div><div>点赞</div><div>5</div>';
+  const fiber={memoizedProps:{data:{create_time:Date.UTC(2026,11,7)/1000,aweme_id:String(7600000000000000000n+BigInt(i)),desc:''}}};
+  row['__reactFiber$fixture']={child:fiber}; rows.append(row);
+}
+</script>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	videos, err := collectDouyinListUntil(page, time.Now().Add(3*time.Second), 20*time.Millisecond, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(videos) != 7 {
+		t.Fatalf("collected %d titleless videos, want 7", len(videos))
+	}
+	for _, video := range videos {
+		if video.VideoID == "" || video.Title != "" {
+			t.Fatalf("unexpected titleless video: %+v", video)
+		}
+	}
+}
+
+func TestCollectDouyinListRealCardStructure(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<div class="list-scroll-N8BqC1"><div id="cards"></div><div>没有更多作品</div></div><script>
+const container=document.querySelector('#cards');
+for(let i=0;i<24;i++){
+  const title=i%5===0 ? '很长的作品文案'.repeat(140) : i%7===0 ? '' : '短文案'+i;
+  const card=document.createElement('div');
+  card.className='video-card-sfaSzz video-card-new-e033na video-card-v2-AelUxA';
+  card.innerHTML='<div class="video-card-cover-QkeRHf" style="background-image:url(https://example.org/covers/'+i+'.webp?signature=one)"></div>'+
+    '<div class="info-title-text-Zob9RV"></div><div class="info-time-tP3i_r">2026年12月07日 12:00</div>'+
+    '<div class="metric-container-bHCadN">播放 100 点赞 5 评论 2 分享 1</div>';
+  card.querySelector('[class*="info-title-text-"]').textContent=title;
+  if(i===14) card.querySelector('[class*="info-title-text-"]').remove();
+  card['__reactFiber$fixture']={memoizedProps:{data:{create_time:Date.UTC(2026,11,7,4)/1000,
+    item_id:String(7600000000000000000n+BigInt(i)),desc:title}}};
+  container.append(card);
+}
+</script>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	var rows []rowRaw
+	if !evalJSON(page, rowsJS, &rows) || len(rows) != 24 {
+		t.Fatalf("real card rows: got %d, want 24", len(rows))
+	}
+	if len(rows[0].Title) <= 900 || rows[7].Title != "" || rows[14].Title != "" || rows[0].RowKey == "" {
+		t.Fatalf("long or titleless card lost: first=%d chars, eighth=%q, fifteenth=%q, key=%q", len(rows[0].Title), rows[7].Title, rows[14].Title, rows[0].RowKey)
+	}
+	videos, err := collectDouyinListUntil(page, time.Now().Add(5*time.Second), 20*time.Millisecond, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(videos) != 24 {
+		t.Fatalf("collected %d cards, want 24", len(videos))
+	}
+	for i, video := range videos {
+		if video.VideoID == "" {
+			t.Fatalf("card %d has no ID", i)
+		}
+	}
+}
+
+func TestCollectDouyinListCreatorWorkCards(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<div class="manage-v2-content-tabs-test"><button>作品 (14)</button></div>` +
+		`<div id="cards"></div><div>没有更多作品</div><script>
+for(let i=0;i<14;i++) {
+  const card=document.createElement('article');
+  card.className='creator-work-card-test';
+  card.innerHTML='<button class="creator-work-card__cover-test"><img src="https://example.org/'+i+'.webp"></button>'+
+    '<button class="creator-work-card__title-test">相同标题</button>'+
+    '<div class="creator-work-card__publish-test">2026年12月07日 12:00</div>'+
+    '<div class="metric-container-test">播放 100 点赞 5</div>';
+  card['__reactFiber$fixture']={memoizedProps:{data:{item_id:String(7600000000000000000n+BigInt(i)),
+    create_time:Date.UTC(2026,11,7,4)/1000,desc:''}}};
+  document.querySelector('#cards').append(card);
+}
+</script>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	videos, err := collectDouyinListUntil(page, time.Now().Add(5*time.Second), 20*time.Millisecond, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(videos) != 14 {
+		t.Fatalf("collected %d creator cards, want 14", len(videos))
+	}
+	for i, video := range videos {
+		if video.VideoID == "" {
+			t.Fatalf("creator card %d has no ID", i)
+		}
+	}
+}
+
+func TestCollectDouyinListRejectsWrongWorkCount(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<div class="manage-v2-content-tabs-test"><button>作品 (330)</button></div>` +
+		`<article data-video-id="7600000000000000001">标题<br>2026年12月07日 12:00<br>播放 100 点赞 5</article>` +
+		`<div>没有更多作品</div>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	if videos, err := collectDouyinListUntil(page, time.Now().Add(3*time.Second), 20*time.Millisecond, time.Second); err == nil ||
+		!strings.Contains(err.Error(), "页面显示 330 条，已采集 1 条") || len(videos) != 0 {
+		t.Fatalf("incorrect work count saved: %d videos, error %v", len(videos), err)
+	}
+}
+
+func TestDouyinCardScopedIDWithoutDescription(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<div id="cards"></div><div>没有更多作品</div><script>
+for (let i=1;i<=2;i++) {
+  const card=document.createElement('div');
+  card.className='video-card-new-fixture';
+  card.innerHTML='<div class="info-title-text-fixture">未填写标题</div>'+
+    '<div class="info-time-fixture">2026年12月07日 12:00</div>'+
+    '<div class="metric-container-fixture">播放 100 点赞 5</div>';
+  card['__reactFiber$fixture']={memoizedProps:{data:{item_id:String(7600000000000000000n+BigInt(i)),
+    create_time:Date.UTC(2026,11,7,4)/1000,desc:''}}};
+  document.querySelector('#cards').append(card);
+}
+</script>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	var rows []rowRaw
+	if !evalJSON(page, rowsJS, &rows) || len(rows) != 2 ||
+		rows[0].VideoID != "7600000000000000001" || rows[1].VideoID != "7600000000000000002" {
+		t.Fatalf("card-scoped IDs missing for empty descriptions: %+v", rows)
+	}
+	if diagnostic := douyinListDiagnostic(page); !strings.Contains(diagnostic, `"item_id"`) ||
+		strings.Contains(diagnostic, "7600000000000000001") {
+		t.Fatalf("diagnostic should show keys but not video IDs: %s", diagnostic)
+	}
+}
+
+func TestCollectDouyinListRejectsCardsWithoutIDs(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<div class="video-card-sfaSzz video-card-new-e033na"><div class="video-card-cover-QkeRHf"></div>` +
+		`<div class="info-time-tP3i_r">2026年12月07日 12:00</div><div class="metric-container-bHCadN">播放 100 点赞 5</div></div>` +
+		`<div>没有更多作品</div>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	videos, err := collectDouyinListUntil(page, time.Now().Add(3*time.Second), 20*time.Millisecond, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "未识别视频 ID") || len(videos) != 0 {
+		t.Fatalf("missing-ID cards must not overwrite snapshots: %d videos, error %v", len(videos), err)
+	}
+}
+
 func TestCollectDouyinListLoadsAllBatches(t *testing.T) {
 	if scraper.FindChrome() == "" {
 		t.Skip("Chrome is not installed")

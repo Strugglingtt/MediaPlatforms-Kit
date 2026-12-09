@@ -21,18 +21,22 @@ const rowsJS = `() => {
   const date = /(?:^|[^\d])(?:20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?)(?:\s*\d{1,2}:\d{2})?(?!\d)/;
   const visible = e => !!(e.getClientRects().length) && getComputedStyle(e).visibility !== 'hidden';
   const text = e => (e.innerText || '').trim();
-  const candidates = [...document.querySelectorAll('article, li, tr, [role="row"]')]
-    .filter(e => visible(e) && date.test(text(e)) && text(e).length < 900);
-  for (const e of document.querySelectorAll('div')) {
+  const cards = [...document.querySelectorAll('div[class*="video-card-new-"], article[class*="creator-work-card-"]')]
+    .filter(e => visible(e) && e.querySelector('[class*="info-time-"], [class*="creator-work-card__publish-"]') &&
+      e.querySelector('[class*="metric-container-"]'));
+  const candidates = [...cards, ...[...document.querySelectorAll('article, li, tr, [role="row"]')]
+    .filter(e => visible(e) && date.test(text(e)) && text(e).length < 900)];
+  if (!cards.length) for (const e of document.querySelectorAll('div')) {
     if (!visible(e) || !e.parentElement || !date.test(text(e)) || text(e).length > 900) continue;
     const peers = [...e.parentElement.children].filter(x => x.tagName === e.tagName && visible(x) && date.test(text(x)));
     const singleCard = /编辑作品|设置权限|作品置顶|删除作品/.test(text(e)) &&
       /播放|点赞|评论|分享/.test(text(e));
     if ((peers.length >= 2 || singleCard) && !peers.some(x => x !== e && e.contains(x))) candidates.push(e);
   }
+  const allCandidates = candidates.filter(e => !cards.some(card => card !== e && (card.contains(e) || e.contains(card))));
   const rows = [];
-  for (const e of candidates) {
-    if (candidates.some(x => x !== e && e.contains(x) && text(x).length >= 10)) continue;
+  for (const e of allCandidates) {
+    if (allCandidates.some(x => x !== e && e.contains(x) && text(x).length >= 10)) continue;
     const lines = text(e).split(/\n+/).map(s => s.trim()).filter(Boolean);
     const when = lines.find(s => date.test(s));
     if (!when) continue;
@@ -43,17 +47,35 @@ const rowsJS = `() => {
         !/^[\d\s:：.,，.万亿%-]+$/.test(value) && !uiText.test(value);
     };
     const i = lines.indexOf(when);
-    const title = lines.slice(0, i).find(validTitle);
+    const card = cards.includes(e);
+    const titleNode = card && (e.querySelector('[class*="creator-work-card__title-"]') || e.querySelector('[class*="info-title-text-"]') || e.querySelector('[class*="info-title-"]'));
+    const title = card ? titleNode ? text(titleNode) : '' :
+      lines.slice(0, i).find(validTitle);
     const hadUiWord = lines.slice(0, i).some(s => uiText.test(s));
-    if ((!title && !hadUiWord) || lines.length > 45 || !lines.some(s => /(?:播放|点赞|评论|分享|转发|收藏)/.test(s))) continue;
-    const idNode = e.matches('[data-video-id], [data-aweme-id]') ? e : e.querySelector('[data-video-id], [data-aweme-id]');
-    const domId = idNode ? (idNode.getAttribute('data-video-id') || idNode.getAttribute('data-aweme-id') || '') : '';
+    if ((!card && lines.length > 45) || !lines.some(s => /(?:播放|点赞|评论|分享|转发|收藏)/.test(s))) continue;
+    const cover = card && e.querySelector('[class*="video-card-cover-"]');
+    const coverURL = cover && (cover.style.backgroundImage.match(/url\(["']?([^"')]+)/) || [])[1];
+    const imageURL = e.querySelector('[class*="creator-work-card__cover-"] img')?.src || '';
+    const rowKey = (coverURL || imageURL) ? (coverURL || imageURL).split('?')[0] : '';
+    const idNode = e.matches('[data-video-id], [data-aweme-id], [data-awemeid]') ? e : e.querySelector('[data-video-id], [data-aweme-id], [data-awemeid]');
+    const domId = idNode ? (idNode.getAttribute('data-video-id') || idNode.getAttribute('data-aweme-id') || idNode.getAttribute('data-awemeid') || '') : '';
+    const links = [...e.querySelectorAll('a[href]')].map(a => a.href);
+    let linkId = '';
+    for (const href of links) {
+      try {
+        const url = new URL(href, location.href);
+        const queryId = ['modal_id', 'aweme_id', 'video_id'].map(key => url.searchParams.get(key) || '').find(id => /^\d{10,}$/.test(id));
+        const pathId = url.pathname.match(/\/(?:video|note)\/(\d{10,})(?:\/|$)/);
+        linkId = queryId || (pathId && pathId[1]) || '';
+        if (linkId) break;
+      } catch (error) {}
+    }
     const publishTime = (when.match(date) || [])[0].trim();
     const expected = publishTime.match(/20\d{2}|\d{1,2}/g).map(Number);
     const matchesTime = value => {
       const stamp = Number(value);
       if (!Number.isFinite(stamp) || stamp <= 0) return false;
-      const d = new Date(stamp * 1000 + 8 * 3600000);
+      const d = new Date((stamp > 1e12 ? stamp : stamp * 1000) + 8 * 3600000);
       return d.getUTCFullYear() === expected[0] && d.getUTCMonth() + 1 === expected[1] &&
         d.getUTCDate() === expected[2] && (expected.length < 5 ||
         d.getUTCHours() === expected[3] && d.getUTCMinutes() === expected[4]);
@@ -69,11 +91,30 @@ const rowsJS = `() => {
           const node = queue.shift();
           if (!node || seen.has(node)) continue;
           seen.add(node);
-          const data = node.pendingProps && node.pendingProps.data;
-          if (data && matchesTime(data.create_time) && typeof data.aweme_id === 'string' &&
-              /^\d{10,}$/.test(data.aweme_id) &&
-              (title && (String(data.desc || '').replace(/\s+/g, ' ').includes(title.replace(/\s+/g, ' ')) || /^\d+张图$/.test(title)))) {
-            ids.add(data.aweme_id);
+          const propQueue = [node.memoizedProps || node.pendingProps];
+          const propSeen = new Set();
+          while (propQueue.length && propSeen.size < 500) {
+            const value = propQueue.pop();
+            if (!value || typeof value !== 'object' || propSeen.has(value)) continue;
+            propSeen.add(value);
+            const awemeId = String(value.aweme_id || value.awemeId || value.item_id || value.itemId ||
+              value.video_id || value.videoId || '');
+            const created = value.create_time || value.createTime || value.publish_time;
+            if (/^\d{10,}$/.test(awemeId) && (matchesTime(created) || (level === 0 && !created))) {
+              const desc = String(value.desc || value.description || '').replace(/\s+/g, ' ').trim();
+              // Props attached to this card cannot belong to another card. Ancestor props
+              // may contain the whole list, so retain the description check there.
+              if ((card && level === 0) || (title ? desc.includes(title.replace(/\s+/g, ' ')) || /^\d+张图$/.test(title) : !desc))
+                ids.add(awemeId);
+            }
+            if (Array.isArray(value)) {
+              for (const child of value) propQueue.push(child);
+            } else {
+              for (const [name, child] of Object.entries(value)) {
+                if (name !== 'stateNode' && name !== 'return' && name !== '_owner' && name !== '_store')
+                  propQueue.push(child);
+              }
+            }
           }
           if (node.child) queue.push(node.child);
           if (node !== root && node.sibling) queue.push(node.sibling);
@@ -82,9 +123,10 @@ const rowsJS = `() => {
       if (ids.size === 1) fiberId = [...ids][0];
       if (ids.size > 1) break;
     }
-    rows.push({video_id: domId || fiberId,
-      links: [...e.querySelectorAll('a[href]')].map(a => a.href),
-      title: title ? title.replace(/\s+/g, ' ').trim() : '', publish_time: publishTime, lines});
+    if (!card && !title && !hadUiWord && !domId && !fiberId) continue;
+    rows.push({video_id: domId || linkId || fiberId,
+      links,
+      row_key: rowKey, title: title ? title.replace(/\s+/g, ' ').trim() : '', publish_time: publishTime, lines});
   }
   return rows;
 }`
@@ -185,6 +227,9 @@ const creatorContentJS = `() => {
 
 const douyinScrollJS = `() => {
   const root = document.scrollingElement;
+  const worksTab = [...document.querySelectorAll('[class*="manage-v2-content-tabs-"] button')]
+    .find(el => /作品\s*\(\s*\d+\s*\)/.test(el.innerText || ''));
+  const total = Number((worksTab?.innerText || '').match(/作品\s*\(\s*(\d+)\s*\)/)?.[1] || 0);
   const scrollable = [root, ...document.querySelectorAll('*')].filter((el, i, all) =>
     el && all.indexOf(el) === i && (el === root || el.getClientRects().length) &&
     el.clientHeight > 150 && el.scrollHeight > el.clientHeight + 80 &&
@@ -197,7 +242,7 @@ const douyinScrollJS = `() => {
     if (el.scrollTop > before + 1) moved = true;
     if (el.scrollTop + el.clientHeight < el.scrollHeight - 2) atBottom = false;
   }
-  return {moved, at_bottom: atBottom,
+  return {moved, at_bottom: atBottom, total,
     ended: /没有更多(?:作品|视频|内容)|已经到底了|已加载全部|没有更多了/.test(document.body?.innerText || '')};
 }`
 
@@ -463,6 +508,7 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 
 type rowRaw struct {
 	VideoID     string   `json:"video_id"`
+	RowKey      string   `json:"row_key"`
 	Links       []string `json:"links"`
 	Title       string   `json:"title"`
 	PublishTime string   `json:"publish_time"`
@@ -968,10 +1014,68 @@ func douyinDiagnostic(page *rod.Page) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
+// Report only DOM shape and React property names; never include titles, IDs, or login state.
+const douyinListDiagnosticJS = `() => {
+  const cards = [...document.querySelectorAll('div[class*="video-card-new-"], article[class*="creator-work-card-"]')];
+  const dated = [...document.querySelectorAll('[class*="info-time-"]')];
+  const datedSample = dated.slice(0, 8).map(el => {
+    const ancestors = [];
+    for (let node = el, depth = 0; node && depth < 7; node = node.parentElement, depth++) {
+      ancestors.push({tag: node.tagName, class_name: String(node.className).slice(0, 160),
+        children: node.children.length, react: Object.keys(node).filter(k => k.startsWith('__react')).map(k => k.split('$')[0])});
+    }
+    return ancestors;
+  });
+  const sample = cards.slice(0, 8).map(card => {
+    const keys = new Set();
+    let fiber = false, props = false;
+    for (let el = card, level = 0; el && level < 2; el = el.parentElement, level++) {
+      for (const name of Object.keys(el)) {
+        if (!name.startsWith('__reactFiber$') && !name.startsWith('__reactProps$')) continue;
+        fiber ||= name.startsWith('__reactFiber$');
+        props ||= name.startsWith('__reactProps$');
+        const root = name.startsWith('__reactFiber$') ?
+          (el[name].memoizedProps || el[name].pendingProps) : el[name];
+        const queue = [{value: root, depth: 0}], seen = new Set();
+        while (queue.length && seen.size < 180 && keys.size < 16) {
+          const {value, depth} = queue.shift();
+          if (!value || typeof value !== 'object' || seen.has(value)) continue;
+          seen.add(value);
+          for (const [key, child] of Object.entries(value)) {
+            if (/id|aweme|item|video|create|publish/i.test(key)) keys.add(key.slice(0, 40));
+            if (depth < 3 && child && typeof child === 'object' &&
+                !['stateNode', 'return', '_owner', '_store'].includes(key))
+              queue.push({value: child, depth: depth + 1});
+          }
+        }
+      }
+    }
+    return {fiber, props, keys: [...keys]};
+  });
+  const text = document.body?.innerText || '';
+  return {path: location.pathname, cards: cards.length,
+    dated_cards: cards.filter(c => c.querySelector('[class*="info-time-"], [class*="creator-work-card__publish-"]')).length,
+    data_id_nodes: document.querySelectorAll('[data-video-id], [data-aweme-id], [data-awemeid]').length,
+    loading: /加载中/.test(text), ended: /没有更多(?:作品|视频|内容)|已经到底了|已加载全部|没有更多了/.test(text),
+    sample, dated_sample: datedSample};
+}`
+
+func douyinListDiagnostic(page *rod.Page) string {
+	var parts []string
+	for _, fr := range listFrames(page) {
+		var diagnostic json.RawMessage
+		if evalJSON(fr, douyinListDiagnosticJS, &diagnostic) && len(diagnostic) > 0 {
+			parts = append(parts, string(diagnostic))
+		}
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
 type douyinScrollState struct {
 	Moved    bool `json:"moved"`
 	AtBottom bool `json:"at_bottom"`
 	Ended    bool `json:"ended"`
+	Total    int  `json:"total"`
 }
 
 var ErrIncompleteList = errors.New("抖音作品列表采集不完整")
@@ -985,10 +1089,14 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 	index := map[string]int{}
 	idIndex := map[string]int{}
 	lastProgress := time.Now()
+	missingIDHints := []string{}
 	merge := func(rows []rowRaw) {
 		for _, row := range rows {
 			video := parseRow(row)
-			key := video.Title + "\x00" + video.PublishTime
+			if video.VideoID == "" && len(missingIDHints) < 5 {
+				missingIDHints = append(missingIDHints, fmt.Sprintf("title=%t links=%d lines=%d", video.Title != "", len(row.Links), len(row.Lines)))
+			}
+			key := video.Title + "\x00" + video.PublishTime + "\x00" + row.RowKey
 			idx, found := 0, false
 			if video.VideoID != "" {
 				idx, found = idIndex[video.VideoID]
@@ -1035,7 +1143,7 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 		}
 	}
 	for time.Now().Before(deadline) {
-		moved, atBottom, ended := false, true, false
+		moved, atBottom, ended, expected := false, true, false, 0
 		readable := false
 		for _, fr := range listFrames(page) {
 			var state douyinScrollState
@@ -1044,6 +1152,9 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 				moved = moved || state.Moved
 				atBottom = atBottom && state.AtBottom
 				ended = ended || state.Ended
+				if state.Total > expected {
+					expected = state.Total
+				}
 			}
 		}
 		if !readable {
@@ -1060,6 +1171,9 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 			lastProgress = time.Now()
 		}
 		if ended && atBottom && !moved {
+			if expected > 0 && len(videos) != expected {
+				return nil, fmt.Errorf("%w: 页面显示 %d 条，已采集 %d 条；为避免快照缺失，已取消保存", ErrIncompleteList, expected, len(videos))
+			}
 			missingIDs := 0
 			for _, video := range videos {
 				if video.VideoID == "" {
@@ -1067,7 +1181,7 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 				}
 			}
 			if missingIDs > 0 {
-				return nil, fmt.Errorf("%w: 共 %d 条，其中 %d 条未识别视频 ID；为避免快照缺失，已取消保存", ErrIncompleteList, len(videos), missingIDs)
+				return nil, fmt.Errorf("%w: 共 %d 条，其中 %d 条未识别视频 ID (%s)；为避免快照缺失，已取消保存", ErrIncompleteList, len(videos), missingIDs, strings.Join(missingIDHints, "; "))
 			}
 			return videos, nil
 		}
@@ -1329,7 +1443,29 @@ func collectDouyin(page *rod.Page, b *rod.Browser, opts DouyinOptions) (*Result,
 		var err error
 		videos, err = collectDouyinList(page)
 		if err != nil {
-			return nil, err
+			diagnostic := douyinListDiagnostic(page)
+			logInfo("[douyin] 作品列表失败页面:", diagnostic)
+			if path := os.Getenv("DOUYIN_DEBUG_HTML"); path != "" {
+				if html, htmlErr := page.HTML(); htmlErr == nil {
+					if writeErr := os.WriteFile(path, []byte(html), 0o600); writeErr != nil {
+						logErr("[douyin] 写入调试 HTML 失败:", writeErr)
+					}
+				} else {
+					logErr("[douyin] 获取调试 HTML 失败:", htmlErr)
+				}
+			}
+			if path := os.Getenv("DOUYIN_DEBUG_SCREENSHOT"); path != "" {
+				if image, screenshotErr := page.Timeout(8*time.Second).Screenshot(false, &proto.PageCaptureScreenshot{Format: proto.PageCaptureScreenshotFormatPng}); screenshotErr == nil {
+					if writeErr := os.WriteFile(path, image, 0o600); writeErr != nil {
+						logErr("[douyin] 写入调试截图失败:", writeErr)
+					} else {
+						logInfo("[douyin] 调试截图已保存:", path)
+					}
+				} else {
+					logErr("[douyin] 调试截图失败:", screenshotErr)
+				}
+			}
+			return nil, fmt.Errorf("%w；列表诊断: %s", err, diagnostic)
 		}
 	}
 	logInfo("[douyin] 列表采集耗时:", time.Since(t2).Round(time.Millisecond), "条数:", len(videos))
