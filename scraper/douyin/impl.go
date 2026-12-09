@@ -24,8 +24,8 @@ const rowsJS = `() => {
   const cards = [...document.querySelectorAll('div[class*="video-card-new-"], article[class*="creator-work-card-"]')]
     .filter(e => visible(e) && e.querySelector('[class*="info-time-"], [class*="creator-work-card__publish-"]') &&
       e.querySelector('[class*="metric-container-"]'));
-  const candidates = [...cards, ...[...document.querySelectorAll('article, li, tr, [role="row"]')]
-    .filter(e => visible(e) && date.test(text(e)) && text(e).length < 900)];
+  const candidates = cards.length ? cards : [...document.querySelectorAll('article, li, tr, [role="row"]')]
+    .filter(e => visible(e) && date.test(text(e)) && text(e).length < 900);
   if (!cards.length) for (const e of document.querySelectorAll('div')) {
     if (!visible(e) || !e.parentElement || !date.test(text(e)) || text(e).length > 900) continue;
     const peers = [...e.parentElement.children].filter(x => x.tagName === e.tagName && visible(x) && date.test(text(x)));
@@ -33,10 +33,11 @@ const rowsJS = `() => {
       /播放|点赞|评论|分享/.test(text(e));
     if ((peers.length >= 2 || singleCard) && !peers.some(x => x !== e && e.contains(x))) candidates.push(e);
   }
-  const allCandidates = candidates.filter(e => !cards.some(card => card !== e && (card.contains(e) || e.contains(card))));
+  const allCandidates = candidates;
   const rows = [];
+  const cachedIDs = window.__douyinCardIDs ||= new WeakMap();
   for (const e of allCandidates) {
-    if (allCandidates.some(x => x !== e && e.contains(x) && text(x).length >= 10)) continue;
+    if (!cards.length && allCandidates.some(x => x !== e && e.contains(x) && text(x).length >= 10)) continue;
     const lines = text(e).split(/\n+/).map(s => s.trim()).filter(Boolean);
     const when = lines.find(s => date.test(s));
     if (!when) continue;
@@ -80,8 +81,16 @@ const rowsJS = `() => {
         d.getUTCDate() === expected[2] && (expected.length < 5 ||
         d.getUTCHours() === expected[3] && d.getUTCMinutes() === expected[4]);
     };
-    let fiberId = '';
-    for (let element = e, level = 0; element && level < 4 && !fiberId; element = element.parentElement, level++) {
+    const fiberKey = Object.keys(e).find(k => k.startsWith('__reactFiber$'));
+    const fiber = fiberKey && e[fiberKey];
+    const props = fiber && (fiber.memoizedProps || fiber.pendingProps);
+    const signature = JSON.stringify([publishTime, rowKey, title]);
+    const cachedID = cachedIDs.get(e);
+    const cacheValid = cachedID && cachedID.signature === signature &&
+      cachedID.fiber === fiber && cachedID.props === props;
+    let fiberId = cacheValid ? cachedID.id : '';
+    const resolveFiber = !domId && !linkId && !fiberId;
+    for (let element = e, level = 0; element && level < (card ? 2 : 4) && resolveFiber && !fiberId; element = element.parentElement, level++) {
       const ids = new Set();
       for (const key of Object.keys(element).filter(k => k.startsWith('__reactFiber$'))) {
         const root = element[key];
@@ -123,6 +132,7 @@ const rowsJS = `() => {
       if (ids.size === 1) fiberId = [...ids][0];
       if (ids.size > 1) break;
     }
+    if (resolveFiber && fiberId) cachedIDs.set(e, {id: fiberId, signature, fiber, props});
     if (!card && !title && !hadUiWord && !domId && !fiberId) continue;
     rows.push({video_id: domId || linkId || fiberId,
       links,
@@ -230,18 +240,28 @@ const douyinScrollJS = `() => {
   const worksTab = [...document.querySelectorAll('[class*="manage-v2-content-tabs-"] button')]
     .find(el => /作品\s*\(\s*\d+\s*\)/.test(el.innerText || ''));
   const total = Number((worksTab?.innerText || '').match(/作品\s*\(\s*(\d+)\s*\)/)?.[1] || 0);
-  const scrollable = [root, ...document.querySelectorAll('*')].filter((el, i, all) =>
-    el && all.indexOf(el) === i && (el === root || el.getClientRects().length) &&
-    el.clientHeight > 150 && el.scrollHeight > el.clientHeight + 80 &&
-    (el === root || /auto|scroll/.test(getComputedStyle(el).overflowY)));
-  let moved = false, atBottom = true;
-  for (const el of scrollable) {
-    const before = el.scrollTop;
-    el.scrollTop = Math.min(el.scrollHeight - el.clientHeight,
-      before + Math.max(120, Math.floor(el.clientHeight * .65)));
-    if (el.scrollTop > before + 1) moved = true;
-    if (el.scrollTop + el.clientHeight < el.scrollHeight - 2) atBottom = false;
+  const card = document.querySelector('div[class*="video-card-new-"], article[class*="creator-work-card-"]') ||
+    [...document.querySelectorAll('article, li, tr, [role="row"]')].find(el =>
+      el.getClientRects().length && /20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}/.test(el.innerText || ''));
+  let scroller = root;
+  for (let el = card?.parentElement; el && el !== document.body; el = el.parentElement) {
+    if (el.clientHeight > 150 && el.scrollHeight > el.clientHeight + 80 &&
+        /auto|scroll/.test(getComputedStyle(el).overflowY)) {
+      scroller = el;
+      break;
+    }
   }
+  if (!card) {
+    const containers = [...document.querySelectorAll('*')].filter(el =>
+      el.getClientRects().length && el.clientHeight > 150 &&
+      el.scrollHeight > el.clientHeight + 80 && /auto|scroll/.test(getComputedStyle(el).overflowY));
+    scroller = containers.find(el => /20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}/.test(el.innerText || '')) || root;
+  }
+  const before = scroller.scrollTop;
+  scroller.scrollTop = Math.min(scroller.scrollHeight - scroller.clientHeight,
+    before + Math.max(120, Math.floor(scroller.clientHeight * .9)));
+  const moved = scroller.scrollTop > before + 1;
+  const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
   return {moved, at_bottom: atBottom, total,
     ended: /没有更多(?:作品|视频|内容)|已经到底了|已加载全部|没有更多了/.test(document.body?.innerText || '')};
 }`
@@ -1136,7 +1156,8 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 			}
 		}
 	}
-	for _, fr := range listFrames(page) {
+	frames := listFrames(page)
+	for _, fr := range frames {
 		var rows []rowRaw
 		if evalJSON(fr, rowsJS, &rows) {
 			merge(rows)
@@ -1145,7 +1166,8 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 	for time.Now().Before(deadline) {
 		moved, atBottom, ended, expected := false, true, false, 0
 		readable := false
-		for _, fr := range listFrames(page) {
+		frames = listFrames(page)
+		for _, fr := range frames {
 			var state douyinScrollState
 			if evalJSON(fr, douyinScrollJS, &state) {
 				readable = true
@@ -1161,7 +1183,7 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 			return nil, fmt.Errorf("%w: 页面已失效，无法确认采集完整", ErrIncompleteList)
 		}
 		before := len(videos)
-		for _, fr := range listFrames(page) {
+		for _, fr := range frames {
 			var rows []rowRaw
 			if evalJSON(fr, rowsJS, &rows) {
 				merge(rows)
