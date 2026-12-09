@@ -306,6 +306,13 @@ func (p *PendingLogin) SetVerification(v *LoginVerification) {
 		p.verificationErrors = 0
 		p.verificationPending = false
 		p.verificationSendPending = false
+		if vCopy.Method == "sms" {
+			if vCopy.Step == "send" {
+				p.message = "已进入短信验证页，请发送验证码"
+			} else {
+				p.message = "已进入短信验证码输入页，请输入收到的验证码"
+			}
+		}
 	}
 	vCopy.ID = p.verificationID
 	if p.verification != nil {
@@ -403,6 +410,7 @@ func (p *PendingLogin) CompleteVerification(cmd VerificationCommand, err error) 
 		p.verificationSendPending = true
 	case "select_sms":
 		p.verification.Step = "selected"
+		p.message = "已选择接收短信验证码，正在等待验证码输入页"
 	case "submit":
 		p.verification.Step = "submitted"
 		p.verification.CanSubmit = false

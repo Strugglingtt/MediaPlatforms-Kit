@@ -14,21 +14,94 @@ import (
 
 func TestShouldAutoSelectDouyinSMS(t *testing.T) {
 	valid := &scraper.LoginVerification{ID: "session-1", Method: "choice", Step: "select_sms", Action: "select_sms"}
-	if !shouldAutoSelectDouyinSMS(valid, "") {
+	var retry douyinSMSChoiceRetry
+	now := time.Now()
+	if !retry.ready(valid, now) {
 		t.Fatal("choice page should be selected automatically")
 	}
-	if shouldAutoSelectDouyinSMS(valid, "session-1") {
-		t.Fatal("same choice session must not be clicked repeatedly")
+	for i := 0; i < maxDouyinSMSChoiceAttempts; i++ {
+		retry.attempted(now)
+		if retry.ready(valid, now.Add(2*time.Second)) {
+			t.Fatal("choice was retried before the interval")
+		}
+		now = now.Add(3 * time.Second)
+		if got := retry.ready(valid, now); got != (i+1 < maxDouyinSMSChoiceAttempts) {
+			t.Fatalf("attempt %d: ready = %v", i+1, got)
+		}
 	}
 	for _, verification := range []*scraper.LoginVerification{
 		nil,
 		{ID: "session-1", Method: "sms", Step: "send"},
-		{ID: "session-1", Method: "choice", Step: "selected", Action: "select_sms"},
 		{Method: "choice", Step: "select_sms", Action: "select_sms"},
 	} {
-		if shouldAutoSelectDouyinSMS(verification, "") {
+		if retry.ready(verification, now) {
 			t.Fatalf("unexpected auto-selection for %+v", verification)
 		}
+	}
+	if retry.ready(&scraper.LoginVerification{ID: "session-2", Method: "choice", Step: "selected", Action: "select_sms"}, now) {
+		t.Fatal("changing verification IDs must not reset the retry limit")
+	}
+	var fresh douyinSMSChoiceRetry
+	if !fresh.ready(&scraper.LoginVerification{ID: "session-2", Method: "choice", Step: "selected", Action: "select_sms"}, now) {
+		t.Fatal("new login must allow choice selection")
+	}
+}
+
+func TestDouyinSMSChoiceReturnsAfterFirstClick(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := `<main id="choice"><h2>身份验证</h2><div>手机刷脸验证</div><div onclick="window.calls=(window.calls||0)+1; document.body.innerHTML=window.codePage; if(window.calls===1)setTimeout(()=>document.body.innerHTML=window.choicePage,300)">接收短信验证码</div><div>验证登录密码</div></main><script>window.choicePage=document.body.innerHTML;window.codePage='<h2>身份验证</h2><p>短信已发送至 138****1234</p><input placeholder="短信验证码" maxlength="6">'</script>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(html)); err != nil {
+		t.Fatal(err)
+	}
+	session := scraper.NewPendingLogin("", "", "等待验证")
+	var retry douyinSMSChoiceRetry
+	choice := scraper.DetectSMSVerificationChoice(page)
+	if choice == nil {
+		t.Fatal("choice page not detected")
+	}
+	session.SetVerification(choice)
+	now := time.Now()
+	if !retry.ready(choice, now) {
+		t.Fatal("first selection blocked")
+	}
+	retry.attempted(now)
+	if err := autoSelectDouyinSMS(page, choice); err != nil {
+		t.Fatal(err)
+	}
+	session.CompleteVerification(scraper.VerificationCommand{VerificationID: choice.ID, Action: "select_sms"}, nil)
+	time.Sleep(450 * time.Millisecond)
+	choice = scraper.DetectSMSVerificationChoice(page)
+	if choice == nil {
+		t.Fatal("choice page did not return")
+	}
+	session.SetVerification(choice)
+	if session.Status("douyin", false).Verification.Step != "selected" {
+		t.Fatal("expected previously selected session")
+	}
+	if retry.ready(choice, now.Add(time.Second)) || !retry.ready(choice, now.Add(3*time.Second)) {
+		t.Fatal("retry timing incorrect after returning to choice page")
+	}
+	retry.attempted(now.Add(3 * time.Second))
+	if err := autoSelectDouyinSMS(page, choice); err != nil {
+		t.Fatal(err)
+	}
+	sms := scraper.DetectPhoneVerification(page, "douyin")
+	if sms == nil || sms.Step != "code" || retry.ready(sms, now.Add(6*time.Second)) {
+		t.Fatalf("did not stop on code page: %+v", sms)
+	}
+	if got := scraper.EvalText(page, `() => String(window.calls||0)`); got != "2" {
+		t.Fatalf("SMS row clicked %s times", got)
 	}
 }
 
@@ -69,6 +142,73 @@ func TestDouyinEmptyContentState(t *testing.T) {
 		if got := douyinEmptyContentState(test.url, test.text); got != test.want {
 			t.Errorf("empty content for %q / %q = %v, want %v", test.url, test.text, got, test.want)
 		}
+	}
+}
+
+func TestCollectDouyinListLoadsAllBatches(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<style>#list{height:600px;overflow-y:auto}article{height:45px}</style><div id="list"><div id="items"></div><p id="end"></p></div><script>
+const list=document.querySelector('#list'), items=document.querySelector('#items');
+let count=0, loading=false;
+function append(){
+  for(let i=0;i<12 && count<330;i++){
+    count++;
+    let row=document.createElement('article');
+    row.setAttribute('data-video-id', String(7000000000000000000n+BigInt(count)));
+    row.innerHTML='视频标题'+count+'<br>2026-12-07 12:00<br>播放 100<br>点赞 5';
+    items.append(row);
+  }
+  loading=false;
+  if(count===330) document.querySelector('#end').innerText='没有更多作品';
+}
+append();append();append();
+list.addEventListener('scroll',()=>{
+  if(loading || count===330 || list.scrollTop+list.clientHeight<list.scrollHeight-90) return;
+  loading=true; setTimeout(append,85);
+});
+</script>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	videos, err := collectDouyinListUntil(page, time.Now().Add(30*time.Second), 30*time.Millisecond, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(videos) != 330 || videos[329].VideoID == "" {
+		t.Fatalf("collected %d videos, want 330", len(videos))
+	}
+}
+
+func TestCollectDouyinListRejectsIncompleteList(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<article data-video-id="7000000000000000001">视频标题一<br>2026-12-07 12:00<br>播放 100<br>点赞 5</article>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	if videos, err := collectDouyinListUntil(page, time.Now().Add(3*time.Second), 30*time.Millisecond, 200*time.Millisecond); err == nil || len(videos) != 0 {
+		t.Fatalf("incomplete list saved: %d videos, error %v", len(videos), err)
 	}
 }
 

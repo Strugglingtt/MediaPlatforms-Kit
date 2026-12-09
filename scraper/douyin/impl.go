@@ -2,6 +2,8 @@ package douyin
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -183,11 +185,20 @@ const creatorContentJS = `() => {
 
 const douyinScrollJS = `() => {
   const root = document.scrollingElement;
-  if (root) root.scrollTop = root.scrollHeight;
-  for (const el of document.querySelectorAll('*')) {
-    if (el.scrollHeight > el.clientHeight + 100 && el.clientHeight > 150)
-      el.scrollTop = el.scrollHeight;
+  const scrollable = [root, ...document.querySelectorAll('*')].filter((el, i, all) =>
+    el && all.indexOf(el) === i && (el === root || el.getClientRects().length) &&
+    el.clientHeight > 150 && el.scrollHeight > el.clientHeight + 80 &&
+    (el === root || /auto|scroll/.test(getComputedStyle(el).overflowY)));
+  let moved = false, atBottom = true;
+  for (const el of scrollable) {
+    const before = el.scrollTop;
+    el.scrollTop = Math.min(el.scrollHeight - el.clientHeight,
+      before + Math.max(120, Math.floor(el.clientHeight * .65)));
+    if (el.scrollTop > before + 1) moved = true;
+    if (el.scrollTop + el.clientHeight < el.scrollHeight - 2) atBottom = false;
   }
+  return {moved, at_bottom: atBottom,
+    ended: /没有更多(?:作品|视频|内容)|已经到底了|已加载全部|没有更多了/.test(document.body?.innerText || '')};
 }`
 
 const menuHasJS = `(label) => {
@@ -245,12 +256,29 @@ var (
 	newPendingLogin   = scraper.NewPendingLogin
 )
 
-func shouldAutoSelectDouyinSMS(verification *scraper.LoginVerification, attemptedID string) bool {
-	return verification != nil && verification.Method == "choice" && verification.Step == "select_sms" && verification.Action == "select_sms" && verification.ID != "" && verification.ID != attemptedID
+const maxDouyinSMSChoiceAttempts = 3
+
+type douyinSMSChoiceRetry struct {
+	attempts int
+	next     time.Time
+	reported bool
+}
+
+func (r *douyinSMSChoiceRetry) ready(v *scraper.LoginVerification, now time.Time) bool {
+	if v == nil || v.Method != "choice" || v.Action != "select_sms" ||
+		(v.Step != "select_sms" && v.Step != "selected") || v.ID == "" {
+		return false
+	}
+	return r.attempts < maxDouyinSMSChoiceAttempts && !now.Before(r.next)
+}
+
+func (r *douyinSMSChoiceRetry) attempted(now time.Time) {
+	r.attempts++
+	r.next = now.Add(3 * time.Second)
 }
 
 func autoSelectDouyinSMS(page *rod.Page, verification *scraper.LoginVerification) error {
-	if verification == nil || verification.Method != "choice" || verification.Step != "select_sms" || verification.Action != "select_sms" {
+	if verification == nil || verification.Method != "choice" || (verification.Step != "select_sms" && verification.Step != "selected") || verification.Action != "select_sms" {
 		return errf("当前不是短信验证方式选择页")
 	}
 	if selected, reason := scraper.SelectSMSVerificationState(page); !selected {
@@ -275,9 +303,8 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 
 	deadline := time.Now().Add(loginWaitDuration())
 	round := 0
-	autoChoiceAttempted := ""
+	var autoChoiceRetry douyinSMSChoiceRetry
 	verificationDiagnosticSaved := false
-	var autoChoiceRetryAt time.Time
 	for time.Now().Before(deadline) {
 		select {
 		case <-opts.Cancel:
@@ -290,27 +317,33 @@ func keepDouyinLoginAlive(page *rod.Page, b *rod.Browser, opts DouyinOptions, se
 		if verification == nil {
 			verification = scraper.DetectSMSVerificationChoice(page)
 		}
-		if verification == nil || verification.Method != "choice" {
-			autoChoiceAttempted = ""
-		}
 		verificationQR := false
 		switch {
 		case verification != nil:
 			verificationDiagnosticSaved = false
 			session.SetVerification(verification)
-			if shouldAutoSelectDouyinSMS(verification, autoChoiceAttempted) && !time.Now().Before(autoChoiceRetryAt) {
-				autoChoiceAttempted = verification.ID
+			if autoChoiceRetry.ready(verification, time.Now()) {
+				autoChoiceRetry.attempted(time.Now())
 				cmd := scraper.VerificationCommand{VerificationID: verification.ID, Action: "select_sms"}
 				err := autoSelectDouyinSMS(page, verification)
 				if err != nil {
-					err = douyinVerificationFailure(page, opts.StatusPath, err)
+					if autoChoiceRetry.attempts == maxDouyinSMSChoiceAttempts {
+						autoChoiceRetry.reported = true
+						err = douyinVerificationFailure(page, opts.StatusPath, errf("重复选择接收短信验证码 %d 次后仍未进入验证码输入页: %v", autoChoiceRetry.attempts, err))
+					} else {
+						err = errf("仍在身份验证方式选择页，正在重新选择接收短信验证码（%d/%d）: %v", autoChoiceRetry.attempts, maxDouyinSMSChoiceAttempts, err)
+					}
 					logErr("[douyin] 自动选择短信验证失败:", err)
-					autoChoiceAttempted = ""
-					autoChoiceRetryAt = time.Now().Add(3 * time.Second)
 				} else {
 					logInfo("[douyin] 已点击接收短信验证码，身份验证选择页已切换")
 				}
 				session.CompleteVerification(cmd, err)
+			}
+			if verification.Method == "choice" && autoChoiceRetry.attempts == maxDouyinSMSChoiceAttempts &&
+				!autoChoiceRetry.reported && !time.Now().Before(autoChoiceRetry.next) && scraper.SMSVerificationChoiceVisible(page) {
+				autoChoiceRetry.reported = true
+				err := douyinVerificationFailure(page, opts.StatusPath, errf("重复选择接收短信验证码 %d 次后仍停留在身份验证方式选择页", maxDouyinSMSChoiceAttempts))
+				session.SetStage(scraper.LoginStageVerification, err.Error())
 			}
 			select {
 			case cmd := <-session.VerificationCommands():
@@ -935,11 +968,23 @@ func douyinDiagnostic(page *rod.Page) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
-func collectDouyinList(page *rod.Page) []*Video {
+type douyinScrollState struct {
+	Moved    bool `json:"moved"`
+	AtBottom bool `json:"at_bottom"`
+	Ended    bool `json:"ended"`
+}
+
+var ErrIncompleteList = errors.New("抖音作品列表采集不完整")
+
+func collectDouyinList(page *rod.Page) ([]*Video, error) {
+	return collectDouyinListUntil(page, time.Now().Add(8*time.Minute), 450*time.Millisecond, 8*time.Second)
+}
+
+func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTimeout time.Duration) ([]*Video, error) {
 	videos := []*Video{}
 	index := map[string]int{}
 	idIndex := map[string]int{}
-	stable := 0
+	lastProgress := time.Now()
 	merge := func(rows []rowRaw) {
 		for _, row := range rows {
 			video := parseRow(row)
@@ -989,30 +1034,49 @@ func collectDouyinList(page *rod.Page) []*Video {
 			merge(rows)
 		}
 	}
-	for iter := 0; iter < 35; iter++ {
+	for time.Now().Before(deadline) {
+		moved, atBottom, ended := false, true, false
+		readable := false
 		for _, fr := range listFrames(page) {
-			_, _ = safeEval(fr, 5*time.Second, douyinScrollJS)
+			var state douyinScrollState
+			if evalJSON(fr, douyinScrollJS, &state) {
+				readable = true
+				moved = moved || state.Moved
+				atBottom = atBottom && state.AtBottom
+				ended = ended || state.Ended
+			}
 		}
-		time.Sleep(900 * time.Millisecond)
+		if !readable {
+			return nil, fmt.Errorf("%w: 页面已失效，无法确认采集完整", ErrIncompleteList)
+		}
 		before := len(videos)
-		rowsTotal := 0
 		for _, fr := range listFrames(page) {
 			var rows []rowRaw
 			if evalJSON(fr, rowsJS, &rows) {
-				rowsTotal += len(rows)
 				merge(rows)
 			}
 		}
-		if len(videos) == before && rowsTotal <= len(videos) {
-			stable++
-		} else {
-			stable = 0
+		if moved || len(videos) > before {
+			lastProgress = time.Now()
 		}
-		if stable >= 2 {
-			break
+		if ended && atBottom && !moved {
+			missingIDs := 0
+			for _, video := range videos {
+				if video.VideoID == "" {
+					missingIDs++
+				}
+			}
+			if missingIDs > 0 {
+				return nil, fmt.Errorf("%w: 共 %d 条，其中 %d 条未识别视频 ID；为避免快照缺失，已取消保存", ErrIncompleteList, len(videos), missingIDs)
+			}
+			return videos, nil
+		}
+		time.Sleep(interval)
+		if atBottom && !moved && time.Since(lastProgress) >= idleTimeout {
+			return nil, fmt.Errorf("%w: 停在 %d 条，未看到加载结束提示；为避免覆盖快照，已取消保存", ErrIncompleteList, len(videos))
 		}
 	}
-	return videos
+	return nil, fmt.Errorf("%w: 采集超时，仅加载 %d 条；为避免覆盖快照，已取消保存", ErrIncompleteList, len(videos))
 }
 
 // DouyinOptions 抖音抓取参数。
@@ -1262,7 +1326,11 @@ func collectDouyin(page *rod.Page, b *rod.Browser, opts DouyinOptions) (*Result,
 	t2 := time.Now()
 	videos := []*Video{}
 	if !emptyContent {
-		videos = collectDouyinList(page)
+		var err error
+		videos, err = collectDouyinList(page)
+		if err != nil {
+			return nil, err
+		}
 	}
 	logInfo("[douyin] 列表采集耗时:", time.Since(t2).Round(time.Millisecond), "条数:", len(videos))
 	if len(videos) == 0 && !emptyContent && !douyinEmptyContent(page) {
