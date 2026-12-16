@@ -103,6 +103,50 @@ func (c *GreetingClient) HomeAccount(ctx context.Context) (*Account, error) {
 	return wechatHomeAccount(page.Context(ctx))
 }
 
+// ImportSession atomically saves the latest creator-center session for the next browser start.
+// Closing the old browser forces an in-progress login page to be replaced with the new cookies.
+func (c *GreetingClient) ImportSession(ctx context.Context, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return errors.New("视频号登录凭证为空")
+	}
+	if err := os.MkdirAll(c.options.BaseDir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(c.options.BaseDir, "cookies-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err = tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	state, err := scraper.LoadState(tmpPath)
+	if err != nil {
+		return err
+	}
+	if len(state.ToRodCookies()) == 0 && len(state.Origins) == 0 {
+		return errors.New("视频号登录凭证中没有可用的 cookie 或本地存储")
+	}
+	if err = os.Rename(tmpPath, filepath.Join(c.options.BaseDir, "cookies.json")); err != nil {
+		return err
+	}
+	c.Close()
+	return nil
+}
+
+// VerifySession starts a fresh browser from the imported session and waits for the inbox.
+func (c *GreetingClient) VerifySession(ctx context.Context) error {
+	return c.EnsureLogin(ctx)
+}
+
 func (c *GreetingClient) EnsureLogin(ctx context.Context) (err error) {
 	defer func() {
 		if err != nil {
