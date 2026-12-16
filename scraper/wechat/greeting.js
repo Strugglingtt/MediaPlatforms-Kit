@@ -21,8 +21,10 @@
   };
   if (action.endsWith('_select')) {
     const greetedKeys = new Set(JSON.parse(knownKeysJSON || '[]'));
-    const row = rows.find(item => item.querySelector('.avatar .dot') && !greetedKeys.has(sessionKey(item))) ||
-      (mode === 'private' ? rows.find(item => item === rows[0] && !greetedKeys.has(sessionKey(item))) : null);
+    const row = mode === 'greeting'
+      ? rows.find(item => !greetedKeys.has(sessionKey(item)))
+      : rows.find(item => item.querySelector('.avatar .dot') && !greetedKeys.has(sessionKey(item))) ||
+        rows.find(item => item === rows[0] && !greetedKeys.has(sessionKey(item)));
     if (!row) {
       const container = list.querySelector('.session-container');
       if (container) container.scrollTop = container.scrollHeight;

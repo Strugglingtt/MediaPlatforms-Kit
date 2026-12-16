@@ -109,7 +109,7 @@ func TestGreetingInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("submit", 3, "draft")
-	check("select", 4, "idle")
+	check("select", 4, "selected")
 	_, err = page.Eval(`() => {
 	  const root = document.querySelector('wujie-app').shadowRoot;
 	  const tabs = root.querySelectorAll('.private-msg-list-header li');
@@ -131,6 +131,21 @@ func TestGreetingInbox(t *testing.T) {
 	privateCapture, err := page.Eval(greetingScript, "private_capture", 5, "", "[]")
 	if err != nil || privateCapture.Value.Get("state").Str() != "captured" || privateCapture.Value.Get("lastText").Str() != "二次消息" {
 		t.Fatalf("private capture: %v, %v", privateCapture, err)
+	}
+	_, err = page.Eval(`() => {
+	  const root = document.querySelector('wujie-app').shadowRoot;
+	  const tabs = root.querySelectorAll('.private-msg-list-header li');
+	  tabs[0].classList.remove('weui-desktop-tab__nav_current');
+	  tabs[1].classList.add('weui-desktop-tab__nav_current');
+	  root.querySelector('.private-msg-wrapper').innerHTML =
+	    '<div class="session-wrap"><div class="avatar"></div><div class="feed-title"><span class="name">无红点客户</span></div></div>';
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	greetingSelect, err := page.Eval(greetingScript, "greeting_select", 6, "您好", "[]")
+	if err != nil || greetingSelect.Value.Get("state").Str() != "selected" {
+		t.Fatalf("greeting select without unread dot: %v, %v", greetingSelect, err)
 	}
 	count, err := page.Eval(`() => window.sends`)
 	if err != nil || count.Value.Int() != 1 {
