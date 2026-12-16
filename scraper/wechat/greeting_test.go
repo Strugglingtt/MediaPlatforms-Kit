@@ -1,6 +1,7 @@
 package wechat
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Strugglingtt/MediaPlatforms-Kit/scraper"
@@ -63,7 +64,11 @@ func TestGreetingInbox(t *testing.T) {
 	}
 	check := func(action string, token uint, want string) {
 		t.Helper()
-		res, err := page.Eval(greetingScript, action, token, "您好")
+		scriptAction := action
+		if action != "probe" && !strings.Contains(action, "_") {
+			scriptAction = "greeting_" + action
+		}
+		res, err := page.Eval(greetingScript, scriptAction, token, "您好", "[]")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,6 +107,28 @@ func TestGreetingInbox(t *testing.T) {
 	}
 	check("submit", 3, "draft")
 	check("select", 4, "idle")
+	_, err = page.Eval(`() => {
+	  const root = document.querySelector('wujie-app').shadowRoot;
+	  const tabs = root.querySelectorAll('.private-msg-list-header li');
+	  tabs[1].classList.remove('weui-desktop-tab__nav_current');
+	  tabs[0].classList.add('weui-desktop-tab__nav_current');
+	  const rows = root.querySelector('.private-msg-wrapper');
+	  rows.innerHTML = '<div class="session-wrap"><div class="avatar"><i class="dot"></i></div><div class="feed-title"><span class="name">客户</span></div></div>';
+	  const row = rows.firstElementChild;
+	  row.onclick = () => { row.classList.add('active-session'); row.querySelector('.dot')?.remove(); };
+	  root.querySelector('.session-content-wrapper').innerHTML = '<div class="content-left">二次消息</div>';
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateSelect, err := page.Eval(greetingScript, "private_select", 5, "", `["[\"客户\",\"\"]"]`)
+	if err != nil || privateSelect.Value.Get("state").Str() != "selected" {
+		t.Fatalf("private select: %v, %v", privateSelect, err)
+	}
+	privateCapture, err := page.Eval(greetingScript, "private_capture", 5, "", "[]")
+	if err != nil || privateCapture.Value.Get("state").Str() != "captured" || privateCapture.Value.Get("lastText").Str() != "二次消息" {
+		t.Fatalf("private capture: %v, %v", privateCapture, err)
+	}
 	count, err := page.Eval(`() => window.sends`)
 	if err != nil || count.Value.Int() != 1 {
 		t.Fatalf("发送次数异常: %v, %v", count, err)

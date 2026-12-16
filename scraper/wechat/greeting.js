@@ -1,33 +1,42 @@
-(action, request, replyText) => {
+(action, request, replyText, knownKeysJSON) => {
   const root = document.querySelector('wujie-app[data-wujie-id="interaction"]')?.shadowRoot || document;
   const list = root.querySelector('.private-msg-list');
   const tabs = list?.querySelectorAll('.private-msg-list-header .weui-desktop-tab__nav') || [];
-  const tab = Array.from(tabs).find(item => item.textContent.trim() === '打招呼消息');
+  const mode = action.startsWith('private_') ? 'private' : 'greeting';
+  const tabName = mode === 'private' ? '私信' : '打招呼消息';
+  const tab = Array.from(tabs).find(item => item.textContent.trim() === tabName);
   if (!tab) return {state: 'missing'};
   if (action === 'probe') return {state: 'ready'};
   if (!tab.classList.contains('weui-desktop-tab__nav_current')) {
-    if (action === 'select') tab.querySelector('a')?.click();
+    if (action.endsWith('_select')) tab.querySelector('a')?.click();
     return {state: 'inactive'};
   }
 
   const rows = Array.from(list.querySelectorAll('.private-msg-wrapper .session-wrap'));
-  if (action === 'select') {
-    const row = rows.find(item => item.querySelector('.avatar .dot'));
+  const sessionKey = row => {
+    const name = row.querySelector('.feed-title .name')?.textContent.trim();
+    const avatar = row.querySelector('.avatar img, .avatar .feed-img')?.getAttribute('src') || '';
+    const preview = row.querySelector('.feed-title')?.textContent.trim() || '';
+    return name ? JSON.stringify([name, avatar, preview]) : '';
+  };
+  if (action.endsWith('_select')) {
+    const greetedKeys = new Set(JSON.parse(knownKeysJSON || '[]'));
+    const row = rows.find(item => item.querySelector('.avatar .dot') && !greetedKeys.has(sessionKey(item))) ||
+      (mode === 'private' ? rows.find(item => item === rows[0] && !greetedKeys.has(sessionKey(item))) : null);
     if (!row) {
-      // 翻到列表底部，由页面按需加载后续会话。
       const container = list.querySelector('.session-container');
       if (container) container.scrollTop = container.scrollHeight;
       return {state: 'idle'};
     }
     const token = String(request);
     const name = row.querySelector('.feed-title .name')?.textContent.trim();
-    if (!name) return {state: 'idle'};
+    const key = sessionKey(row);
+    if (!name || !key) return {state: 'idle'};
     row.dataset.greetingReplyToken = token;
     row.click();
-    return {state: 'selected', name};
+    return {state: 'selected', name, key};
   }
 
-  // 点击会清除红点。通过原会话节点和选中状态核对收件人，同名会话也要分别处理。
   const active = rows.find(row => row.classList.contains('active-session'));
   if (!active) return {state: 'waiting'};
   if (active.dataset.greetingReplyToken !== String(request)) return {state: 'changed'};
@@ -37,11 +46,17 @@
   if (!header || (header.textContent.trim() || '微信用户') !== name) return {state: 'waiting'};
   const history = dialog.querySelector('.session-content-wrapper');
   if (!history?.querySelector('.content-left')) return {state: 'waiting'};
+
+  if (action === 'private_capture') {
+    const incoming = Array.from(history.querySelectorAll('.content-left'));
+    const lastText = incoming.at(-1)?.textContent.trim() || '';
+    return {state: 'captured', name, lastText};
+  }
+
   const outgoing = history.querySelector('.content-right');
-  if (action === 'confirm') {
+  if (action === 'greeting_confirm') {
     if (!outgoing) return {state: 'waiting'};
     if (outgoing.querySelector('.fail-icon')) return {state: 'failed'};
-    // 新消息先在界面上乐观显示，收到平台成功状态或服务端消息编号后再记为已发送。
     const record = outgoing.closest('.text-wrapper')?.__vue__;
     if (record?.record?.message?.textMsg?.content === replyText &&
         (record.record.message.svrMsgId ||

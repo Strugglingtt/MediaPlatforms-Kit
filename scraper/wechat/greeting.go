@@ -3,6 +3,7 @@ package wechat
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -22,10 +23,12 @@ const GREETING_URL = "https://channels.weixin.qq.com/platform/private_msg"
 var greetingScript string
 
 type GreetingOptions struct {
-	BaseDir   string
-	ReplyText string
-	Headless  bool
-	OnReply   func(name, result string, sent bool)
+	BaseDir      string
+	ReplyText    string
+	Headless     bool
+	FollowUpOnly bool
+	OnReply      func(name, result string, sent bool)
+	OnFollowUp   func(name, lastText, lastPath string)
 }
 
 type GreetingLoginStatus struct {
@@ -196,19 +199,24 @@ func (c *GreetingClient) EnsureLogin(ctx context.Context) (err error) {
 }
 
 type greetingAction struct {
-	State string
-	Name  string
+	State    string
+	Name     string
+	Key      string
+	LastText string
 }
 
 type greetingSession struct {
-	Token    uint
-	Name     string
-	Action   string
-	Text     string
-	Deadline time.Time
+	Token          uint
+	Name           string
+	Key            string
+	Mode           string
+	Action         string
+	Text           string
+	Deadline       time.Time
+	CaptureReadyAt time.Time
 }
 
-// Run 每次处理一个未读招呼。提交后只等待发送结果，避免网络延迟导致重复点击。
+// Run alternates between greeting messages and private conversations.
 func (c *GreetingClient) Run(ctx context.Context) (err error) {
 	defer func() {
 		if err != nil && ctx.Err() == nil {
@@ -219,8 +227,15 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 		return errors.New("请先登录视频号助手")
 	}
 	page := c.page.Context(ctx)
-	session := greetingSession{Action: "select"}
+	initialMode := "greeting"
+	if c.options.FollowUpOnly {
+		initialMode = "private"
+	}
+	session := greetingSession{Action: "select", Mode: initialMode}
+	greeted := make(map[string]bool)
+	capturedMessages := make(map[string]string)
 	var inboxMissingSince time.Time
+	lastRefresh := time.Now()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -228,6 +243,13 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+		}
+		if time.Since(lastRefresh) >= 2*time.Minute {
+			if err := page.Reload(); err != nil {
+				return err
+			}
+			lastRefresh = time.Now()
+			session = greetingSession{Action: "select", Mode: initialMode}
 		}
 		c.settingsMu.RLock()
 		if !c.enabled {
@@ -237,17 +259,31 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 		if session.Action == "select" {
 			session.Token++
 		}
-		if session.Action != "confirm" {
+		if session.Action == "capture" && time.Now().Before(session.CaptureReadyAt) {
+			c.settingsMu.RUnlock()
+			continue
+		}
+		if session.Action != "confirm" && session.Action != "capture" {
 			session.Text = strings.TrimSpace(c.replyText)
 		}
-		if session.Text == "" {
+		if session.Mode == "greeting" && session.Text == "" {
 			c.settingsMu.RUnlock()
 			return errors.New("自动回复文案为空")
 		}
-		response, err := scraper.SafeEval(page, 3*time.Second, greetingScript, session.Action, session.Token, session.Text)
+		knownKeys := make([]string, 0, len(greeted))
+		for key := range greeted {
+			knownKeys = append(knownKeys, key)
+		}
+		knownKeysJSON, marshalErr := json.Marshal(knownKeys)
+		if marshalErr != nil {
+			c.settingsMu.RUnlock()
+			return marshalErr
+		}
+		action := session.Mode + "_" + session.Action
+		response, evalErr := scraper.SafeEval(page, 3*time.Second, greetingScript, action, session.Token, session.Text, string(knownKeysJSON))
 		c.settingsMu.RUnlock()
-		if err != nil {
-			return err
+		if evalErr != nil {
+			return evalErr
 		}
 		var result greetingAction
 		if err := response.Value.Unmarshal(&result); err != nil {
@@ -258,7 +294,6 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 		}
 		switch result.State {
 		case "missing":
-			// 页面切换或重新渲染时标签会短暂消失，等待其恢复后继续当前会话。
 			if inboxMissingSince.IsZero() {
 				inboxMissingSince = time.Now()
 			}
@@ -267,29 +302,70 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 			}
 			return errors.New("视频号助手私信页面已失效")
 		case "selected":
-			session.Name, session.Action = result.Name, "submit"
+			session.Name, session.Key = result.Name, result.Key
+			session.Action = "submit"
+			if session.Mode == "private" {
+				session.Action = "capture"
+				session.CaptureReadyAt = time.Now().Add(1200 * time.Millisecond)
+			}
 			session.Deadline = time.Now().Add(15 * time.Second)
 		case "submitted":
 			session.Action = "confirm"
 			session.Deadline = time.Now().Add(30 * time.Second)
+		case "captured":
+			if session.Mode != "private" {
+				session = greetingSession{Action: "select", Mode: initialMode}
+				continue
+			}
+			if capturedMessages[result.Name] == result.LastText {
+				session = greetingSession{Action: "select", Mode: initialMode}
+				continue
+			}
+			image, screenshotErr := page.Screenshot(false, &proto.PageCaptureScreenshot{Format: proto.PageCaptureScreenshotFormatPng})
+			if screenshotErr == nil {
+				directory := filepath.Join(c.options.BaseDir, "follow_up_screenshots")
+				screenshotErr = os.MkdirAll(directory, 0700)
+				if screenshotErr == nil {
+					filename := fmt.Sprintf("%s.png", time.Now().Format("20060102-150405.000000000"))
+					screenshotPath := filepath.Join(directory, filename)
+					screenshotErr = os.WriteFile(screenshotPath, image, 0600)
+					if screenshotErr == nil && c.options.OnFollowUp != nil {
+						c.options.OnFollowUp(result.Name, result.LastText, screenshotPath)
+					}
+				}
+			}
+			if screenshotErr == nil {
+				greeted[session.Key] = true
+				capturedMessages[result.Name] = result.LastText
+			}
+			if screenshotErr != nil {
+				c.report(session.Name, "私信截图保存失败: "+screenshotErr.Error(), false)
+			}
+			session = greetingSession{Action: "select", Mode: initialMode}
 		case "idle":
-			continue
+			session.Action = "select"
+			if c.options.FollowUpOnly || session.Mode == "greeting" {
+				session.Mode = "private"
+			} else {
+				session.Mode = "greeting"
+			}
 		case "inactive", "waiting":
 			if session.Action == "select" || time.Now().Before(session.Deadline) {
 				continue
 			}
 			c.report(session.Name, "等待会话或发送结果超时", false)
-			session.Action = "select"
+			session = greetingSession{Action: "select", Mode: "private"}
 		case "changed", "replied", "draft":
-			session.Action = "select"
+			session = greetingSession{Action: "select", Mode: "private"}
 		case "failed", "sent":
 			sent := result.State == "sent"
 			message := "平台提示发送失败"
 			if sent {
 				message = "已回复打招呼消息"
+				greeted[session.Key] = true
 			}
 			c.report(session.Name, message, sent)
-			session.Action = "select"
+			session = greetingSession{Action: "select", Mode: "private"}
 		default:
 			return fmt.Errorf("无法识别视频号会话状态 %q", result.State)
 		}
