@@ -139,6 +139,10 @@ func (c *GreetingClient) ImportSession(ctx context.Context, data []byte) error {
 		return err
 	}
 	c.Close()
+	profileDir := filepath.Join(c.options.BaseDir, "profile")
+	if err = os.RemoveAll(profileDir); err != nil {
+		return fmt.Errorf("清理旧的视频号浏览器配置失败: %w", err)
+	}
 	return nil
 }
 
@@ -186,6 +190,7 @@ func (c *GreetingClient) EnsureLogin(ctx context.Context) (err error) {
 			return err
 		}
 	}
+	scraper.ApplyStorage(browser, state)
 	c.page, err = browser.Page(proto.TargetCreateTarget{})
 	if err != nil {
 		return err

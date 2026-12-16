@@ -1,6 +1,9 @@
 package wechat
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -132,5 +135,36 @@ func TestGreetingInbox(t *testing.T) {
 	count, err := page.Eval(`() => window.sends`)
 	if err != nil || count.Value.Int() != 1 {
 		t.Fatalf("发送次数异常: %v, %v", count, err)
+	}
+}
+
+func TestImportSessionReplacesCookiesAndOldProfile(t *testing.T) {
+	baseDir := t.TempDir()
+	profileDir := filepath.Join(baseDir, "profile")
+	if err := os.MkdirAll(profileDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "old-state"), []byte("stale"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := NewGreetingClient(GreetingOptions{BaseDir: baseDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := `{"cookies":[{"name":"session","value":"latest","domain":"channels.weixin.qq.com","path":"/","expires":0,"httpOnly":true,"secure":true,"sameSite":"Lax"}],"origins":[{"origin":"https://channels.weixin.qq.com","localStorage":[{"name":"token","value":"latest"}]}]}`
+	if err := client.ImportSession(context.Background(), []byte(state)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(filepath.Join(baseDir, "cookies.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != state {
+		t.Fatalf("saved session mismatch: %s", got)
+	}
+	if _, err := os.Stat(profileDir); !os.IsNotExist(err) {
+		t.Fatalf("old browser profile still exists, stat error: %v", err)
 	}
 }
