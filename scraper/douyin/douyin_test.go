@@ -314,6 +314,66 @@ for(let i=0;i<14;i++) {
 	}
 }
 
+func TestCollectDouyinListIgnoresDraftsInTabCount(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<div class="manage-v2-content-tabs-test"><button>作品 (11)</button></div>` +
+		`<div id="cards"></div><div>没有更多作品</div><script>
+for(let i=0;i<10;i++) {
+  const card=document.createElement('div');
+  card.className='video-card-new-fixture';
+  card.dataset.videoId=String(7600000000000000000n+BigInt(i));
+  card.innerHTML='<div class="info-title-text-fixture">作品标题</div>'+ 
+    '<div class="info-time-fixture">2026年12月07日 12:00</div>'+ 
+    '<div class="metric-container-fixture">播放 100 点赞 5</div>';
+  document.querySelector('#cards').append(card);
+}
+</script>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	videos, err := collectDouyinListUntil(page, time.Now().Add(5*time.Second), 20*time.Millisecond, time.Second)
+	if err != nil || len(videos) != 10 {
+		t.Fatalf("draft-inclusive tab count must not reject 10 published cards: %d videos, error %v", len(videos), err)
+	}
+}
+
+func TestCollectDouyinListRejectsUnparsedCards(t *testing.T) {
+	if scraper.FindChrome() == "" {
+		t.Skip("Chrome is not installed")
+	}
+	browser, err := scraper.LaunchBrowser(scraper.BrowserOptions{Headless: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	page, err := browser.Page(proto.TargetCreateTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := `<div class="video-card-new-fixture" data-video-id="7600000000000000001">` +
+		`<div class="info-time-fixture">2026年12月07日 12:00</div><div class="metric-container-fixture">播放 100 点赞 5</div></div>` +
+		`<div class="video-card-new-fixture" data-video-id="7600000000000000002">` +
+		`<div class="info-time-fixture">2026年12月07日 12:00</div></div><div>没有更多作品</div>`
+	if err := page.Navigate("data:text/html;charset=utf-8," + url.PathEscape(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	if videos, err := collectDouyinListUntil(page, time.Now().Add(3*time.Second), 20*time.Millisecond, time.Second); err == nil ||
+		!strings.Contains(err.Error(), "页面有 2 个作品卡片，已采集 1 条") || len(videos) != 0 {
+		t.Fatalf("unparsed card must not overwrite snapshot: %d videos, error %v", len(videos), err)
+	}
+}
+
 func TestCollectDouyinListRejectsWrongWorkCount(t *testing.T) {
 	if scraper.FindChrome() == "" {
 		t.Skip("Chrome is not installed")

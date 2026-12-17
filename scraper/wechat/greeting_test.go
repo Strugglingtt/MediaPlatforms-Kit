@@ -97,7 +97,11 @@ func TestGreetingInbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("confirm", 2, "sent")
+	confirmedGreeting, err := page.Eval(greetingScript, "greeting_confirm", 2, "您好", "[]")
+	if err != nil || confirmedGreeting.Value.Get("state").Str() != "sent" ||
+		confirmedGreeting.Value.Get("incomingSignature").Str() != `[""]` {
+		t.Fatalf("greeting confirmation baseline: %v, %v", confirmedGreeting, err)
+	}
 	check("submit", 2, "replied")
 	check("select", 3, "selected")
 	check("submit", 2, "changed")
@@ -128,9 +132,42 @@ func TestGreetingInbox(t *testing.T) {
 	if err != nil || privateSelect.Value.Get("state").Str() != "selected" {
 		t.Fatalf("private select: %v, %v", privateSelect, err)
 	}
+	privateBaseline, err := page.Eval(greetingScript, "private_capture", 5, "", "[]")
+	if err != nil || privateBaseline.Value.Get("state").Str() != "observed" || privateBaseline.Value.Get("lastText").Str() != "二次消息" {
+		t.Fatalf("private baseline: %v, %v", privateBaseline, err)
+	}
+	privateWaiting, err := page.Eval(greetingScript, "private_capture", 5, "", "[]")
+	if err != nil || privateWaiting.Value.Get("state").Str() != "observed" {
+		t.Fatalf("private unchanged capture: %v, %v", privateWaiting, err)
+	}
+	_, err = page.Eval(`() => {
+		const root = document.querySelector('wujie-app').shadowRoot;
+		const message = document.createElement('div');
+		message.className = 'content-left';
+		message.textContent = '再次消息';
+		root.querySelector('.session-content-wrapper').append(message);
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	privateCapture, err := page.Eval(greetingScript, "private_capture", 5, "", "[]")
-	if err != nil || privateCapture.Value.Get("state").Str() != "captured" || privateCapture.Value.Get("lastText").Str() != "二次消息" {
+	if err != nil || privateCapture.Value.Get("state").Str() != "observed" || privateCapture.Value.Get("lastText").Str() != "再次消息" {
 		t.Fatalf("private capture: %v, %v", privateCapture, err)
+	}
+	_, err = page.Eval(`() => {
+		const root = document.querySelector('wujie-app').shadowRoot;
+		const message = document.createElement('div');
+		message.className = 'content-right';
+		message.textContent = '机器人回复';
+		root.querySelector('.session-content-wrapper').append(message);
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateOutgoing, err := page.Eval(greetingScript, "private_capture", 5, "", "[]")
+	if err != nil || privateOutgoing.Value.Get("state").Str() != "observed" ||
+		privateOutgoing.Value.Get("incomingSignature").Str() != privateCapture.Value.Get("incomingSignature").Str() {
+		t.Fatalf("private outgoing capture: %v, %v", privateOutgoing, err)
 	}
 	_, err = page.Eval(`() => {
 	  const root = document.querySelector('wujie-app').shadowRoot;

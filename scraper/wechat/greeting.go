@@ -261,10 +261,11 @@ func (c *GreetingClient) EnsureLogin(ctx context.Context) (err error) {
 }
 
 type greetingAction struct {
-	State    string
-	Name     string
-	Key      string
-	LastText string
+	State             string
+	Name              string
+	Key               string
+	LastText          string
+	IncomingSignature string
 }
 
 type greetingSession struct {
@@ -295,7 +296,7 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 	}
 	session := greetingSession{Action: "select", Mode: initialMode}
 	greeted := make(map[string]bool)
-	capturedMessages := make(map[string]string)
+	privateMessageBaselines := make(map[string]string)
 	var inboxMissingSince time.Time
 	var nextReplyAt time.Time
 	lastRefresh := time.Now()
@@ -380,12 +381,18 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 		case "submitted":
 			session.Action = "confirm"
 			session.Deadline = time.Now().Add(30 * time.Second)
-		case "captured":
+		case "observed":
 			if session.Mode != "private" {
 				session = greetingSession{Action: "select", Mode: initialMode}
 				continue
 			}
-			if capturedMessages[result.Name] == result.LastText {
+			baseline, exists := privateMessageBaselines[session.Key]
+			privateMessageBaselines[session.Key] = result.IncomingSignature
+			if !exists || baseline == result.IncomingSignature {
+				session = greetingSession{Action: "select", Mode: initialMode}
+				continue
+			}
+			if session.Mode != "private" {
 				session = greetingSession{Action: "select", Mode: initialMode}
 				continue
 			}
@@ -404,7 +411,6 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 			}
 			if screenshotErr == nil {
 				greeted[session.Key] = true
-				capturedMessages[result.Name] = result.LastText
 			}
 			if screenshotErr != nil {
 				c.report(session.Name, "私信截图保存失败: "+screenshotErr.Error(), false)
@@ -431,6 +437,9 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 			if sent {
 				message = "已回复打招呼消息"
 				greeted[session.Key] = true
+				if result.IncomingSignature != "" {
+					privateMessageBaselines[session.Key] = result.IncomingSignature
+				}
 				nextReplyAt = time.Now().Add(c.replyCooldown)
 			}
 			c.report(session.Name, message, sent)

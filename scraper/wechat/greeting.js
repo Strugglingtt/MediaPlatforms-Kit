@@ -16,15 +16,15 @@
   const sessionKey = row => {
     const name = row.querySelector('.feed-title .name')?.textContent.trim();
     const avatar = row.querySelector('.avatar img, .avatar .feed-img')?.getAttribute('src') || '';
-    const preview = row.querySelector('.feed-title')?.textContent.trim() || '';
-    return name ? JSON.stringify([name, avatar, preview]) : '';
+    const sessionId = row.dataset.sessionId || row.getAttribute('data-id') || '';
+    return name ? JSON.stringify([name, avatar, sessionId]) : '';
   };
   if (action.endsWith('_select')) {
     const greetedKeys = new Set(JSON.parse(knownKeysJSON || '[]'));
     const row = mode === 'greeting'
       ? rows.find(item => !greetedKeys.has(sessionKey(item)))
-      : rows.find(item => item.querySelector('.avatar .dot') && !greetedKeys.has(sessionKey(item))) ||
-        rows.find(item => item === rows[0] && !greetedKeys.has(sessionKey(item)));
+      : rows.find(item => item.querySelector('.avatar .dot')) ||
+        rows.find(item => item === rows[0]);
     if (!row) {
       const container = list.querySelector('.session-container');
       if (container) container.scrollTop = container.scrollHeight;
@@ -51,8 +51,12 @@
 
   if (action === 'private_capture') {
     const incoming = Array.from(history.querySelectorAll('.content-left'));
-    const lastText = incoming.at(-1)?.textContent.trim() || '';
-    return {state: 'captured', name, lastText};
+    const rawLastText = incoming.at(-1)?.textContent.trim() || '';
+    const lastText = name && rawLastText.endsWith(name)
+      ? rawLastText.slice(0, -name.length).trim()
+      : rawLastText;
+    const signature = JSON.stringify(incoming.map(item => item.textContent.trim()));
+    return {state: 'observed', name, lastText, incomingSignature: signature};
   }
 
   const outgoing = history.querySelector('.content-right');
@@ -63,7 +67,9 @@
     if (record?.record?.message?.textMsg?.content === replyText &&
         (record.record.message.svrMsgId ||
          (record.MsgSendStatus && record.currentMsgStatus === record.MsgSendStatus.Success))) {
-      return {state: 'sent'};
+      const incoming = Array.from(history.querySelectorAll('.content-left'));
+      const incomingSignature = JSON.stringify(incoming.map(item => item.textContent.trim()));
+      return {state: 'sent', incomingSignature};
     }
     return {state: 'waiting'};
   }

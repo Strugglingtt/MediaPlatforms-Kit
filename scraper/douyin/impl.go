@@ -240,6 +240,8 @@ const douyinScrollJS = `() => {
   const worksTab = [...document.querySelectorAll('[class*="manage-v2-content-tabs-"] button')]
     .find(el => /作品\s*\(\s*\d+\s*\)/.test(el.innerText || ''));
   const total = Number((worksTab?.innerText || '').match(/作品\s*\(\s*(\d+)\s*\)/)?.[1] || 0);
+  const cards = [...document.querySelectorAll('div[class*="video-card-new-"], article[class*="creator-work-card-"]')]
+    .filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden').length;
   const card = document.querySelector('div[class*="video-card-new-"], article[class*="creator-work-card-"]') ||
     [...document.querySelectorAll('article, li, tr, [role="row"]')].find(el =>
       el.getClientRects().length && /20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}/.test(el.innerText || ''));
@@ -262,7 +264,7 @@ const douyinScrollJS = `() => {
     before + Math.max(120, Math.floor(scroller.clientHeight * .9)));
   const moved = scroller.scrollTop > before + 1;
   const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
-  return {moved, at_bottom: atBottom, total,
+  return {moved, at_bottom: atBottom, total, cards,
     ended: /没有更多(?:作品|视频|内容)|已经到底了|已加载全部|没有更多了/.test(document.body?.innerText || '')};
 }`
 
@@ -1096,6 +1098,7 @@ type douyinScrollState struct {
 	AtBottom bool `json:"at_bottom"`
 	Ended    bool `json:"ended"`
 	Total    int  `json:"total"`
+	Cards    int  `json:"cards"`
 }
 
 var ErrIncompleteList = errors.New("抖音作品列表采集不完整")
@@ -1109,6 +1112,7 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 	index := map[string]int{}
 	idIndex := map[string]int{}
 	lastProgress := time.Now()
+	maxCards := 0
 	missingIDHints := []string{}
 	merge := func(rows []rowRaw) {
 		for _, row := range rows {
@@ -1164,7 +1168,7 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 		}
 	}
 	for time.Now().Before(deadline) {
-		moved, atBottom, ended, expected := false, true, false, 0
+		moved, atBottom, ended, expected, visibleCards := false, true, false, 0, 0
 		readable := false
 		frames = listFrames(page)
 		for _, fr := range frames {
@@ -1174,6 +1178,7 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 				moved = moved || state.Moved
 				atBottom = atBottom && state.AtBottom
 				ended = ended || state.Ended
+				visibleCards += state.Cards
 				if state.Total > expected {
 					expected = state.Total
 				}
@@ -1181,6 +1186,9 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 		}
 		if !readable {
 			return nil, fmt.Errorf("%w: 页面已失效，无法确认采集完整", ErrIncompleteList)
+		}
+		if visibleCards > maxCards {
+			maxCards = visibleCards
 		}
 		before := len(videos)
 		for _, fr := range frames {
@@ -1193,7 +1201,10 @@ func collectDouyinListUntil(page *rod.Page, deadline time.Time, interval, idleTi
 			lastProgress = time.Now()
 		}
 		if ended && atBottom && !moved {
-			if expected > 0 && len(videos) != expected {
+			if maxCards > 0 && len(videos) < maxCards {
+				return nil, fmt.Errorf("%w: 页面有 %d 个作品卡片，已采集 %d 条；为避免快照缺失，已取消保存", ErrIncompleteList, maxCards, len(videos))
+			}
+			if maxCards == 0 && expected > 0 && len(videos) != expected {
 				return nil, fmt.Errorf("%w: 页面显示 %d 条，已采集 %d 条；为避免快照缺失，已取消保存", ErrIncompleteList, expected, len(videos))
 			}
 			missingIDs := 0
