@@ -153,7 +153,7 @@ func TestGreetingInbox(t *testing.T) {
 	}
 }
 
-func TestImportSessionReplacesCookiesAndOldProfile(t *testing.T) {
+func TestImportSessionUsesFreshProfileWithoutDeletingOldProfile(t *testing.T) {
 	baseDir := t.TempDir()
 	profileDir := filepath.Join(baseDir, "profile")
 	if err := os.MkdirAll(profileDir, 0700); err != nil {
@@ -179,7 +179,17 @@ func TestImportSessionReplacesCookiesAndOldProfile(t *testing.T) {
 	if string(got) != state {
 		t.Fatalf("saved session mismatch: %s", got)
 	}
-	if _, err := os.Stat(profileDir); !os.IsNotExist(err) {
-		t.Fatalf("old browser profile still exists, stat error: %v", err)
+	if _, err := os.Stat(filepath.Join(profileDir, "old-state")); err != nil {
+		t.Fatalf("old browser profile was modified: %v", err)
+	}
+	if client.profileDir == profileDir || !strings.HasPrefix(client.profileDir, filepath.Join(baseDir, "profile-")) {
+		t.Fatalf("unexpected new profile directory: %s", client.profileDir)
+	}
+	firstProfile := client.profileDir
+	if err := client.ImportSession(context.Background(), []byte(state)); err != nil {
+		t.Fatal(err)
+	}
+	if client.profileDir != firstProfile {
+		t.Fatalf("retry changed profile directory: %s, want %s", client.profileDir, firstProfile)
 	}
 }

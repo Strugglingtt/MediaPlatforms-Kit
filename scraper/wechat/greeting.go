@@ -2,6 +2,7 @@ package wechat
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -19,16 +20,20 @@ import (
 
 const GREETING_URL = "https://channels.weixin.qq.com/platform/private_msg"
 
+const defaultReplyCooldown = 15 * time.Second
+
 //go:embed greeting.js
 var greetingScript string
 
 type GreetingOptions struct {
-	BaseDir      string
-	ReplyText    string
-	Headless     bool
-	FollowUpOnly bool
-	OnReply      func(name, result string, sent bool)
-	OnFollowUp   func(name, lastText, lastPath string)
+	BaseDir       string
+	ReplyText     string
+	// ReplyCooldown 控制相邻两次打招呼回复的最短间隔。
+	ReplyCooldown time.Duration
+	Headless      bool
+	FollowUpOnly  bool
+	OnReply       func(name, result string, sent bool)
+	OnFollowUp    func(name, lastText, lastPath string)
 }
 
 type GreetingLoginStatus struct {
@@ -41,21 +46,27 @@ type GreetingLoginStatus struct {
 
 // GreetingClient 的浏览器由账号任务串行管理，状态和开关可以并发访问。
 type GreetingClient struct {
-	options      GreetingOptions
-	mu           sync.RWMutex
-	settingsMu   sync.RWMutex
-	status       GreetingLoginStatus
-	enabled      bool
-	replyText    string
-	page         *rod.Page
-	closeBrowser func()
+	options       GreetingOptions
+	mu            sync.RWMutex
+	settingsMu    sync.RWMutex
+	status        GreetingLoginStatus
+	enabled       bool
+	replyText     string
+	page          *rod.Page
+	closeBrowser  func()
+	profileDir    string
+	replyCooldown time.Duration
 }
 
 func NewGreetingClient(options GreetingOptions) (*GreetingClient, error) {
 	if strings.TrimSpace(options.BaseDir) == "" {
 		return nil, errors.New("视频号自动回复缺少账号目录")
 	}
-	return &GreetingClient{options: options, replyText: options.ReplyText, status: GreetingLoginStatus{Stage: "idle"}}, nil
+	replyCooldown := options.ReplyCooldown
+	if replyCooldown <= 0 {
+		replyCooldown = defaultReplyCooldown
+	}
+	return &GreetingClient{options: options, replyText: options.ReplyText, replyCooldown: replyCooldown, status: GreetingLoginStatus{Stage: "idle"}}, nil
 }
 
 func (c *GreetingClient) Status() GreetingLoginStatus {
@@ -104,7 +115,7 @@ func (c *GreetingClient) HomeAccount(ctx context.Context) (*Account, error) {
 }
 
 // ImportSession atomically saves the latest creator-center session for the next browser start.
-// Closing the old browser forces an in-progress login page to be replaced with the new cookies.
+// 为新凭证使用独立配置目录，避免 Chrome 占用旧目录时阻塞会话恢复。
 func (c *GreetingClient) ImportSession(ctx context.Context, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -139,10 +150,8 @@ func (c *GreetingClient) ImportSession(ctx context.Context, data []byte) error {
 		return err
 	}
 	c.Close()
-	profileDir := filepath.Join(c.options.BaseDir, "profile")
-	if err = os.RemoveAll(profileDir); err != nil {
-		return fmt.Errorf("清理旧的视频号浏览器配置失败: %w", err)
-	}
+	digest := sha256.Sum256(data)
+	c.profileDir = filepath.Join(c.options.BaseDir, fmt.Sprintf("profile-%x", digest[:8]))
 	return nil
 }
 
@@ -168,7 +177,11 @@ func (c *GreetingClient) EnsureLogin(ctx context.Context) (err error) {
 		c.Close()
 	}
 	c.setStatus(GreetingLoginStatus{Stage: "booting", Busy: true})
-	profileDir, err := filepath.Abs(filepath.Join(c.options.BaseDir, "profile"))
+	profileDir := c.profileDir
+	if profileDir == "" {
+		profileDir = filepath.Join(c.options.BaseDir, "profile")
+	}
+	profileDir, err = filepath.Abs(profileDir)
 	if err != nil {
 		return err
 	}
@@ -284,8 +297,9 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 	greeted := make(map[string]bool)
 	capturedMessages := make(map[string]string)
 	var inboxMissingSince time.Time
+	var nextReplyAt time.Time
 	lastRefresh := time.Now()
-	ticker := time.NewTicker(500 * time.Millisecond)
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
 		select {
@@ -309,6 +323,10 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 			session.Token++
 		}
 		if session.Action == "capture" && time.Now().Before(session.CaptureReadyAt) {
+			c.settingsMu.RUnlock()
+			continue
+		}
+		if session.Action == "select" && session.Mode == "greeting" && time.Now().Before(nextReplyAt) {
 			c.settingsMu.RUnlock()
 			continue
 		}
@@ -412,6 +430,7 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 			if sent {
 				message = "已回复打招呼消息"
 				greeted[session.Key] = true
+				nextReplyAt = time.Now().Add(c.replyCooldown)
 			}
 			c.report(session.Name, message, sent)
 			session = greetingSession{Action: "select", Mode: "private"}
