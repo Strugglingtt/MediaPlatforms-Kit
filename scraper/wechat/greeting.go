@@ -20,14 +20,14 @@ import (
 
 const GREETING_URL = "https://channels.weixin.qq.com/platform/private_msg"
 
-const defaultReplyCooldown = 15 * time.Second
+const defaultReplyCooldown = 5 * time.Second
 
 //go:embed greeting.js
 var greetingScript string
 
 type GreetingOptions struct {
-	BaseDir       string
-	ReplyText     string
+	BaseDir   string
+	ReplyText string
 	// ReplyCooldown 控制相邻两次打招呼回复的最短间隔。
 	ReplyCooldown time.Duration
 	Headless      bool
@@ -299,7 +299,8 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 	var inboxMissingSince time.Time
 	var nextReplyAt time.Time
 	lastRefresh := time.Now()
-	ticker := time.NewTicker(time.Second)
+	// 视频号页面没有稳定的实时推送，按 10 秒扫描一次消息。
+	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
