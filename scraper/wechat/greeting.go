@@ -309,11 +309,12 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 	session := greetingSession{Action: "select", Mode: initialMode}
 	greeted := make(map[string]bool)
 	privateMessageBaselines := make(map[string]string)
+	privateScanCursor := 0
 	var inboxMissingSince time.Time
 	var nextReplyAt time.Time
 	lastRefresh := time.Now()
-	// 视频号页面没有稳定的实时推送，按 10 秒扫描一次消息。
-	ticker := time.NewTicker(10 * time.Second)
+	// 视频号页面没有稳定的实时推送，短间隔轮询并轮流检查私信会话。
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
@@ -363,7 +364,7 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 			return marshalErr
 		}
 		action := session.Mode + "_" + session.Action
-		response, evalErr := scraper.SafeEval(page, 3*time.Second, greetingScript, action, session.Token, session.Text, string(knownKeysJSON))
+		response, evalErr := scraper.SafeEval(page, 3*time.Second, greetingScript, action, session.Token, session.Text, string(knownKeysJSON), privateScanCursor)
 		c.settingsMu.RUnlock()
 		if evalErr != nil {
 			return evalErr
@@ -385,6 +386,9 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 			}
 			return errors.New("视频号助手私信页面已失效")
 		case "selected":
+			if session.Mode == "private" {
+				privateScanCursor++
+			}
 			session.Name, session.Key = result.Name, result.Key
 			session.Action = "submit"
 			if session.Mode == "private" {
@@ -401,11 +405,17 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 				continue
 			}
 			baseline, exists := privateMessageBaselines[session.Key]
-			privateMessageBaselines[session.Key] = result.IncomingSignature
-			if !exists || baseline == result.IncomingSignature {
+			if !exists {
+				privateMessageBaselines[session.Key] = result.IncomingSignature
+				logInfo("[wechat] 已建立私信消息基线，等待新消息:", result.Name)
 				session = greetingSession{Action: "select", Mode: initialMode}
 				continue
 			}
+			if baseline == result.IncomingSignature {
+				session = greetingSession{Action: "select", Mode: initialMode}
+				continue
+			}
+			logInfo("[wechat] 检测到私信新消息，准备截图推送:", result.Name)
 			if session.Mode != "private" {
 				session = greetingSession{Action: "select", Mode: initialMode}
 				continue
@@ -422,6 +432,7 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 				}
 			}
 			if screenshotErr == nil {
+				privateMessageBaselines[session.Key] = result.IncomingSignature
 				greeted[session.Key] = true
 				logInfo("[wechat] 二次消息截图已保存:", screenshotPath)
 				if c.options.OnFollowUp != nil {

@@ -171,6 +171,26 @@ func TestGreetingInbox(t *testing.T) {
 	}
 	_, err = page.Eval(`() => {
 	  const root = document.querySelector('wujie-app').shadowRoot;
+	  const rows = root.querySelector('.private-msg-wrapper');
+	  rows.innerHTML = '<div class="session-wrap"><div class="avatar"></div><div class="feed-title"><span class="name">客户甲</span></div></div>' +
+	    '<div class="session-wrap"><div class="avatar"></div><div class="feed-title"><span class="name">客户乙</span></div></div>';
+	  for (const row of rows.children) row.onclick = () => {
+	    rows.querySelector('.active-session')?.classList.remove('active-session');
+	    row.classList.add('active-session');
+	    root.querySelector('.session-dialog .header h2.left span').textContent = row.querySelector('.name').textContent;
+	  };
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cursor, want := range []string{"客户甲", "客户乙"} {
+		selected, selectErr := page.Eval(greetingScript, "private_select", 20+cursor, "", "[]", cursor)
+		if selectErr != nil || selected.Value.Get("state").Str() != "selected" || selected.Value.Get("name").Str() != want {
+			t.Fatalf("private round-robin cursor %d: %v, %v", cursor, selected, selectErr)
+		}
+	}
+	_, err = page.Eval(`() => {
+	  const root = document.querySelector('wujie-app').shadowRoot;
 	  const tabs = root.querySelectorAll('.private-msg-list-header li');
 	  tabs[0].classList.remove('weui-desktop-tab__nav_current');
 	  tabs[1].classList.add('weui-desktop-tab__nav_current');

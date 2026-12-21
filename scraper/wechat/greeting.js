@@ -1,4 +1,4 @@
-(action, request, replyText, knownKeysJSON) => {
+(action, request, replyText, knownKeysJSON, privateCursor) => {
   const root = document.querySelector('wujie-app[data-wujie-id="interaction"]')?.shadowRoot || document;
   const list = root.querySelector('.private-msg-list');
   const tabs = list?.querySelectorAll('.private-msg-list-header .weui-desktop-tab__nav') || [];
@@ -23,8 +23,12 @@
     const greetedKeys = new Set(JSON.parse(knownKeysJSON || '[]'));
     const row = mode === 'greeting'
       ? rows.find(item => !greetedKeys.has(sessionKey(item)))
-      : rows.find(item => item.querySelector('.avatar .dot')) ||
-        rows.find(item => item === rows[0]);
+      : (() => {
+          const unread = rows.filter(item => item.querySelector('.avatar .dot'));
+          const candidates = unread.length ? unread : rows;
+          const cursor = Math.max(0, Number(privateCursor) || 0);
+          return candidates[cursor % candidates.length];
+        })();
     if (!row) {
       const container = list.querySelector('.session-container');
       if (container) container.scrollTop = container.scrollHeight;
