@@ -51,14 +51,12 @@
   const name = active.querySelector('.feed-title .name')?.textContent.trim();
   if (!header || (header.textContent.trim() || '微信用户') !== name) return {state: 'waiting'};
   const history = dialog.querySelector('.session-content-wrapper');
-  if (!history?.querySelector('.content-left')) return {state: 'waiting'};
+  if (!history) return {state: 'waiting'};
+  if (action === 'private_capture' && !history.querySelector('.content-left .message-plain')) return {state: 'waiting'};
 
   if (action === 'private_capture') {
-    const incoming = Array.from(history.querySelectorAll('.content-left'));
-    const rawLastText = incoming.at(-1)?.textContent.trim() || '';
-    const lastText = name && rawLastText.endsWith(name)
-      ? rawLastText.slice(0, -name.length).trim()
-      : rawLastText;
+    const incoming = Array.from(history.querySelectorAll('.content-left .message-plain'));
+    const lastText = incoming.at(-1)?.textContent.trim() || '';
     const signature = JSON.stringify(incoming.map(item => item.textContent.trim()));
     return {state: 'observed', name, lastText, incomingSignature: signature};
   }
@@ -71,7 +69,7 @@
     if (record?.record?.message?.textMsg?.content === replyText &&
         (record.record.message.svrMsgId ||
          (record.MsgSendStatus && record.currentMsgStatus === record.MsgSendStatus.Success))) {
-      const incoming = Array.from(history.querySelectorAll('.content-left'));
+      const incoming = Array.from(history.querySelectorAll('.content-left .message-plain'));
       const incomingSignature = JSON.stringify(incoming.map(item => item.textContent.trim()));
       return {state: 'sent', incomingSignature};
     }

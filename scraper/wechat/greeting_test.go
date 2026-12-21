@@ -99,7 +99,7 @@ func TestGreetingInbox(t *testing.T) {
 	}
 	confirmedGreeting, err := page.Eval(greetingScript, "greeting_confirm", 2, "您好", "[]")
 	if err != nil || confirmedGreeting.Value.Get("state").Str() != "sent" ||
-		confirmedGreeting.Value.Get("incomingSignature").Str() != `[""]` {
+		confirmedGreeting.Value.Get("incomingSignature").Str() != `[]` {
 		t.Fatalf("greeting confirmation baseline: %v, %v", confirmedGreeting, err)
 	}
 	check("submit", 2, "replied")
@@ -123,7 +123,7 @@ func TestGreetingInbox(t *testing.T) {
 	  rows.innerHTML = '<div class="session-wrap"><div class="avatar"><i class="dot"></i></div><div class="feed-title"><span class="name">客户</span></div></div>';
 	  const row = rows.firstElementChild;
 	  row.onclick = () => { row.classList.add('active-session'); row.querySelector('.dot')?.remove(); };
-	  root.querySelector('.session-content-wrapper').innerHTML = '<div class="content-left">二次消息</div>';
+	  root.querySelector('.session-content-wrapper').innerHTML = '<div class="content-left"><div class="bubble"><pre class="message-plain">hhhh</pre></div><div class="profile left-profile">早上好55286 男 广东 深圳简介：nothing here</div></div>';
 	}`)
 	if err != nil {
 		t.Fatal(err)
@@ -133,18 +133,32 @@ func TestGreetingInbox(t *testing.T) {
 		t.Fatalf("private select: %v, %v", privateSelect, err)
 	}
 	privateBaseline, err := page.Eval(greetingScript, "private_capture", 5, "", "[]")
-	if err != nil || privateBaseline.Value.Get("state").Str() != "observed" || privateBaseline.Value.Get("lastText").Str() != "二次消息" {
+	if err != nil || privateBaseline.Value.Get("state").Str() != "observed" || privateBaseline.Value.Get("lastText").Str() != "hhhh" {
 		t.Fatalf("private baseline: %v, %v", privateBaseline, err)
 	}
 	privateWaiting, err := page.Eval(greetingScript, "private_capture", 5, "", "[]")
-	if err != nil || privateWaiting.Value.Get("state").Str() != "observed" {
+	if err != nil || privateWaiting.Value.Get("state").Str() != "observed" ||
+		privateWaiting.Value.Get("incomingSignature").Str() != privateBaseline.Value.Get("incomingSignature").Str() {
 		t.Fatalf("private unchanged capture: %v, %v", privateWaiting, err)
+	}
+	_, err = page.Eval(`() => {
+	  const root = document.querySelector('wujie-app').shadowRoot;
+	  root.querySelector('.left-profile').textContent = '早上好55286 男 广东 深圳简介：profile changed';
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileChanged, err := page.Eval(greetingScript, "private_capture", 5, "", "[]")
+	if err != nil || profileChanged.Value.Get("state").Str() != "observed" ||
+		profileChanged.Value.Get("lastText").Str() != "hhhh" ||
+		profileChanged.Value.Get("incomingSignature").Str() != privateBaseline.Value.Get("incomingSignature").Str() {
+		t.Fatalf("profile change must not alter the incoming message: %v, %v", profileChanged, err)
 	}
 	_, err = page.Eval(`() => {
 		const root = document.querySelector('wujie-app').shadowRoot;
 		const message = document.createElement('div');
 		message.className = 'content-left';
-		message.textContent = '再次消息';
+		message.innerHTML = '<div class="bubble"><pre class="message-plain">再次消息</pre></div>';
 		root.querySelector('.session-content-wrapper').append(message);
 	}`)
 	if err != nil {
