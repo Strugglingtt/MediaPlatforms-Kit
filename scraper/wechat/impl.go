@@ -922,8 +922,10 @@ func wechatLoginResult(account *Account) *Result {
 }
 
 func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
+	logInfo("[wechat] 开始登录检查和视频抓取")
 	defer func() {
 		if err != nil {
+			logErr("[wechat] 登录或抓取失败:", err)
 			scraper.WriteStatus(opts.StatusPath, "", true, "抓取失败: "+err.Error())
 		}
 	}()
@@ -942,6 +944,7 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 		return nil, errF("浏览器服务正在关闭")
 	default:
 	}
+	logInfo("[wechat] 正在启动浏览器")
 	profileHasState := scraper.PrepareProfile(opts.ProfileDir)
 	b, err := scraper.LaunchBrowser(scraper.BrowserOptions{
 		Headless: opts.Headless, Bin: chrome, UserAgent: wechatUA,
@@ -950,6 +953,7 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 	if err != nil {
 		return nil, errF("浏览器启动失败: %v（配置目录 %s 可能被其他浏览器进程占用；可用 videoscraper cleanup 清理残留进程后重试）", err, opts.ProfileDir)
 	}
+	logInfo("[wechat] 浏览器启动完成，正在恢复登录会话")
 	closeBrowser := scraper.CloseBrowserOnCancel(b, opts.Cancel)
 	handedOff := false
 	defer func() {
@@ -993,7 +997,7 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 		if opts.QRPath == "" {
 			return nil, errF("登录已失效，且未指定 qr_path 无法截取二维码。")
 		}
-		log.Println("检测到登录失效，正在获取登录二维码...")
+		logInfo("[wechat] 检测到登录失效，正在获取登录二维码")
 		scraper.WriteStatus(opts.StatusPath, "", true, "登录已失效，等待扫码")
 		if err := wechatCaptureQR(page, b, opts.QRPath); err != nil {
 			return nil, errF("获取登录二维码失败: %v", err)
@@ -1027,7 +1031,7 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 		if !ok {
 			return nil, errF("等待扫码超时或失败（可能扫码太慢或未检测到跳转）")
 		}
-		log.Println("检测到 URL 跳转，登录成功！")
+		logInfo("[wechat] 扫码登录成功")
 		time.Sleep(3 * time.Second)
 		if err := scraper.SaveState(b, opts.CookiePath); err != nil {
 			logErr("保存 cookie 失败:", err)
@@ -1043,6 +1047,7 @@ func ScrapeWechat(opts WechatOptions) (res *Result, err error) {
 			}
 			return wechatLoginResult(account), nil
 		}
+		logInfo("[wechat] 正在打开视频管理列表")
 		if err := openWechatVideoList(page); err != nil {
 			return nil, err
 		}
@@ -1074,6 +1079,8 @@ func wechatDiagnostic(page *rod.Page) string {
 }
 
 func collectWechat(page *rod.Page, b *rod.Browser, opts WechatOptions) (*Result, error) {
+	startedAt := time.Now()
+	logInfo("[wechat] 正在打开视频管理列表")
 	if err := openWechatVideoList(page); err != nil {
 		return nil, err
 	}
@@ -1165,6 +1172,7 @@ func collectWechat(page *rod.Page, b *rod.Browser, opts WechatOptions) (*Result,
 	if err := scraper.SaveState(b, opts.CookiePath); err != nil {
 		logErr("保存 cookie 失败:", err)
 	}
+	logInfo("[wechat] 视频抓取完成，条数:", len(videos), "耗时:", time.Since(startedAt).Round(time.Millisecond))
 	scraper.WriteStatus(opts.StatusPath, "", false, "抓取完成")
 	result := &Result{
 		Platform: "wechat", Account: account, FetchedAt: nowStr(),

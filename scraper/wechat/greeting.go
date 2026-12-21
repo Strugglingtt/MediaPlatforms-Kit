@@ -150,6 +150,7 @@ func (c *GreetingClient) ImportSession(ctx context.Context, data []byte) error {
 		return err
 	}
 	c.Close()
+	logInfo("[wechat] 已导入视频号登录凭证")
 	digest := sha256.Sum256(data)
 	c.profileDir = filepath.Join(c.options.BaseDir, fmt.Sprintf("profile-%x", digest[:8]))
 	return nil
@@ -161,9 +162,12 @@ func (c *GreetingClient) VerifySession(ctx context.Context) error {
 }
 
 func (c *GreetingClient) EnsureLogin(ctx context.Context) (err error) {
+	startedAt := time.Now()
+	logInfo("[wechat] 自动回复登录检查开始")
 	defer func() {
 		if err != nil {
 			c.Close()
+			logErr("[wechat] 自动回复登录检查失败:", err)
 			c.setStatus(GreetingLoginStatus{Stage: "error", Error: err.Error()})
 		}
 	}()
@@ -171,11 +175,14 @@ func (c *GreetingClient) EnsureLogin(ctx context.Context) (err error) {
 		page := c.page.Context(ctx)
 		ready, probeErr := scraper.SafeEval(page, 3*time.Second, greetingScript, "probe", 0, "")
 		if probeErr == nil && ready.Value.Get("state").Str() == "ready" {
+			logInfo("[wechat] 自动回复登录会话仍有效")
 			c.setStatus(GreetingLoginStatus{Stage: "done", LoggedIn: true})
+			logInfo("[wechat] 自动回复登录成功，耗时:", time.Since(startedAt).Round(time.Millisecond))
 			return nil
 		}
 		c.Close()
 	}
+	logInfo("[wechat] 正在启动自动回复浏览器")
 	c.setStatus(GreetingLoginStatus{Stage: "booting", Busy: true})
 	profileDir := c.profileDir
 	if profileDir == "" {
@@ -204,6 +211,7 @@ func (c *GreetingClient) EnsureLogin(ctx context.Context) (err error) {
 		}
 	}
 	scraper.ApplyStorage(browser, state)
+	logInfo("[wechat] 自动回复浏览器启动完成，正在打开私信页面")
 	c.page, err = browser.Page(proto.TargetCreateTarget{})
 	if err != nil {
 		return err
@@ -249,6 +257,7 @@ func (c *GreetingClient) EnsureLogin(ctx context.Context) (err error) {
 				image, err := scraper.SafeElementScreenshot(qr.Timeout(2*time.Second), proto.PageCaptureScreenshotFormatPng, 0)
 				if err == nil {
 					c.setStatus(GreetingLoginStatus{Stage: "waiting_scan", QRCode: scraper.QRDataURL(image), Busy: true})
+					logInfo("[wechat] 自动回复等待扫码登录")
 					break
 				}
 			}
@@ -281,8 +290,11 @@ type greetingSession struct {
 
 // Run alternates between greeting messages and private conversations.
 func (c *GreetingClient) Run(ctx context.Context) (err error) {
+	startedAt := time.Now()
+	logInfo("[wechat] 自动回复任务启动")
 	defer func() {
 		if err != nil && ctx.Err() == nil {
+			logErr("[wechat] 自动回复任务失败:", err)
 			c.setStatus(GreetingLoginStatus{Stage: "error", Error: err.Error()})
 		}
 	}()
@@ -313,12 +325,14 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 			if err := page.Reload(); err != nil {
 				return err
 			}
+			logInfo("[wechat] 自动回复页面已刷新")
 			lastRefresh = time.Now()
 			session = greetingSession{Action: "select", Mode: initialMode}
 		}
 		c.settingsMu.RLock()
 		if !c.enabled {
 			c.settingsMu.RUnlock()
+			logInfo("[wechat] 自动回复任务停止，运行时长:", time.Since(startedAt).Round(time.Millisecond))
 			return nil
 		}
 		if session.Action == "select" {
@@ -442,6 +456,7 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 				}
 				nextReplyAt = time.Now().Add(c.replyCooldown)
 			}
+			logInfo("[wechat] 自动回复处理结果:", message)
 			c.report(session.Name, message, sent)
 			session = greetingSession{Action: "select", Mode: "private"}
 		default:
