@@ -411,22 +411,27 @@ func (c *GreetingClient) Run(ctx context.Context) (err error) {
 				continue
 			}
 			image, screenshotErr := page.Screenshot(false, &proto.PageCaptureScreenshot{Format: proto.PageCaptureScreenshotFormatPng})
+			screenshotPath := ""
 			if screenshotErr == nil {
 				directory := filepath.Join(c.options.BaseDir, "follow_up_screenshots")
 				screenshotErr = os.MkdirAll(directory, 0700)
 				if screenshotErr == nil {
 					filename := fmt.Sprintf("%s.png", time.Now().Format("20060102-150405.000000000"))
-					screenshotPath := filepath.Join(directory, filename)
+					screenshotPath = filepath.Join(directory, filename)
 					screenshotErr = os.WriteFile(screenshotPath, image, 0600)
-					if screenshotErr == nil && c.options.OnFollowUp != nil {
-						c.options.OnFollowUp(result.Name, result.LastText, screenshotPath)
-					}
 				}
 			}
 			if screenshotErr == nil {
 				greeted[session.Key] = true
-			}
-			if screenshotErr != nil {
+				logInfo("[wechat] 二次消息截图已保存:", screenshotPath)
+				if c.options.OnFollowUp != nil {
+					logInfo("[wechat] 正在推送二次消息截图")
+					c.options.OnFollowUp(result.Name, result.LastText, screenshotPath)
+				} else {
+					logInfo("[wechat] 二次消息截图回调未配置，跳过推送")
+				}
+			} else {
+				logErr("[wechat] 保存二次消息截图失败:", screenshotErr)
 				c.report(session.Name, "私信截图保存失败: "+screenshotErr.Error(), false)
 			}
 			session = greetingSession{Action: "select", Mode: initialMode}
